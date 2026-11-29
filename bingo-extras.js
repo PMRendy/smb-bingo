@@ -277,8 +277,9 @@ async function settleDraw(){
   }
 
   await saveDB();
-  const ok = await payMany(pays);
-  if(ok.length || sideMsgs.length) await saveDB();
+  await sleep(1500);                                   // let the save land before moving tokens
+  const failed = await payMany(pays).then(ok => ok.length < pays.filter(x => x.amount > 0).length);
+  if(failed){ const f = clone(sysRead(DB.game, 'f')); await afterTransfer(); if(DB.game){ Object.assign(sys(DB.game, 'f'), f); await saveDB(); } }
   const ball = g.drawnNumbers[n - 1];
   const lines = [];
   if(hulaWins.length) lines.push(`🔮 *Hula ng Bola — ${ball.letter}!* Tumama sina ${hulaWins.join(', ')} 🎯`);
@@ -362,6 +363,7 @@ async function settleEnd(winnerNames){
       DB.bxJackpot = clone(J); await saveDB(); await sleep(1200); await loadDB();
       if(DB.bxJackpot && DB.bxJackpot.gid === g.id) break;
     }
+    await sleep(1500);
     await payMany(pays);
     if(lines.length) slack(lines.join('\n\n'));
   } catch(e){ console.warn('[bingo-extras] settleEnd', e); }
@@ -406,6 +408,10 @@ let ui = { letter:null, stake:1, busy:false, wild:false, msg:null, luckyDraft:''
 const flash = (text, kind) => { ui.msg = { text, kind:kind || 'ok', at:Date.now() }; render(true); };
 
 async function fresh(){ try { await loadDB(); } catch(e){} return DB.game; }
+// The state backend and /give-tokens both rewrite the same stored state. A save sent at the
+// same moment as a token transfer can undo the transfer, so after moving tokens we wait a
+// beat and reload before saving (tested live: back-to-back calls lost a 1-token stake).
+async function afterTransfer(){ await sleep(1500); try { await loadDB(); } catch(e){} }
 // DB.game is replaced by every poll — after any await, write to the CURRENT game object
 function cur(g0){ const g = DB.game; if(!g || !g0 || g.id !== g0.id) throw new Error('Nagbago ang game — try ulit.'); return g; }
 
@@ -424,6 +430,7 @@ window.bxHulaLock = async () => {
     if(read(g, p.id, 'xh')[String(k)]) throw new Error('May hula ka na para sa susunod na bola.');
     const stake = Math.max(1, Math.min(c.hula.max, ui.stake));
     await spend(stake, 'hula'); charged = stake;
+    await afterTransfer();
     const g2 = cur(g), xu = read(g2, p.id, 'xu'), doble = xu.doble === 'ready';
     bag(g2, p.id, 'xh')[String(k)] = `${ui.letter}|${stake}|${doble ? 'd' : ''}|${Date.now()}`;
     if(doble) bag(g2, p.id, 'xu').doble = 'used:' + k;
@@ -469,6 +476,7 @@ window.bxPower = async kind => {
     if(kind === 'bantay'){
       if(xu.bantay) throw new Error('Nagamit mo na ang Bantay ngayong game.');
       await spend(c.pups.bantay, 'bantay'); charged = c.pups.bantay;
+      await afterTransfer();
       const g2 = cur(g);
       bag(g2, p.id, 'xu').bantay = String(nDrawn(g2));
       await saveDB();
@@ -479,6 +487,7 @@ window.bxPower = async kind => {
     } else if(kind === 'doble'){
       if(xu.doble) throw new Error('Nagamit mo na ang Doble ngayong game.');
       await spend(c.pups.doble, 'doble'); charged = c.pups.doble;
+      await afterTransfer();
       bag(cur(g), p.id, 'xu').doble = 'ready';
       await saveDB();
       charged = 0;
@@ -497,6 +506,7 @@ async function useWild(ci, cell){
     const card = cardsOf(g, p.id)[ci]; if(!card || card.grid[cell] === 'FREE') throw new Error('Pumili ng number cell.');
     const mk = marksOf(g, p.id, ci); if(mk[String(cell)]) throw new Error('Naka-mark na ang number na iyan — pumili ng hindi pa naka-mark.');
     await spend(c.pups.wild, 'wild_daub'); charged = c.pups.wild;
+    await afterTransfer();
     const g2 = cur(g);
     bag(g2, p.id, 'xu').wild = `${ci}:${cell}`;
     bag(g2, p.id, String(ci))[String(cell)] = '⭐';
