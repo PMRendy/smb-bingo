@@ -746,7 +746,7 @@ function bpaRender(){
     ${BA.loot.map((r, i) => `<tr><td class="em"><input value="${esc(r.emoji || '')}" oninput="bpaLoot(${i},'emoji',this.value)"></td><td><input value="${esc(r.label || '')}" oninput="bpaLoot(${i},'label',this.value)"></td>
       <td><select onchange="bpaLoot(${i},'tier',this.value)">${['common', 'rare', 'epic', 'legendary'].map(t => `<option ${r.tier === t ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
       <td><select onchange="bpaLoot(${i},'kind',this.value,1)">${[['tokens', 'SMB Tokens'], ['voucher', 'Voucher'], ['collectible', 'Collectible']].map(([k, l]) => `<option value="${k}" ${r.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-      <td>${r.kind === 'voucher' ? `<select onchange="bpaLoot(${i},'voucher',this.value)">${[['spin', '🎡 Free spin'], ['bingo_card', '🎟️ BINGO card'], ['pet_care_pack', '🐾 Care Pack']].map(([k, l]) => `<option value="${k}" ${r.voucher === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}</td>
+      <td>${r.kind === 'voucher' ? `<select onchange="bpaLoot(${i},'voucher',this.value)">${[['spin', '🎡 Free spin'], ['bingo_card', '🎟️ BINGO card'], ['pet_care_pack', '🐾 Care Pack']].concat(window.FUSION_VKINDS || []).map(([k, l]) => `<option value="${k}" ${r.voucher === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}</td>
       <td class="num"><input type="number" min="1" value="${esc(r.amount ?? 1)}" oninput="bpaLoot(${i},'amount',+this.value)"></td>
       <td class="num"><input type="number" min="0" step="any" value="${esc(r.weight ?? 1)}" oninput="bpaLoot(${i},'weight',+this.value,1)"></td>
       <td style="color:var(--muted);white-space:nowrap">${((Math.max(0, Number(r.weight) || 0)) / tot * 100).toFixed(1)}%</td>

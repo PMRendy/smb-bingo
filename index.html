@@ -4249,10 +4249,11 @@ function renderBingoPetsPanel(){
   const all=(DB.pets&&Array.isArray(DB.pets[currentPlayer.id]))?DB.pets[currentPlayer.id]:[];
   const active=all.filter(p=>p.status!=='dead'), dead=all.filter(p=>p.status==='dead');
   const speciesOptions=PET_SPECIES.map(([id,name,emoji])=>`<option value="${id}" ${id===_petSelectedSpecies?'selected':''}>${emoji} ${name}</option>`).join('');
-  const buy=active.length<PET_MAX ? `<div style="margin-top:12px;padding-top:11px;border-top:1px solid rgba(255,255,255,.08);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+  const fzSlots=(window.FUSION&&window.FUSION.slotsUsed)?window.FUSION.slotsUsed():0; // a fused pet / pod uses 2 slots
+  const buy=active.length+fzSlots<PET_MAX ? `<div style="margin-top:12px;padding-top:11px;border-top:1px solid rgba(255,255,255,.08);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <select id="petEggSpecies" onchange="_petSelectedSpecies=this.value" style="margin:0;flex:1;min-width:155px;">${speciesOptions}</select>
       <button class="btn btn-teal btn-sm" onclick="buyPetEgg()">🐣 Buy Egg — ${PET_EGG_PRICE} 🪙</button>
-    </div>` : `<div style="margin-top:12px;color:var(--muted);font-size:11px;">You are caring for the maximum ${PET_MAX}/${PET_MAX} pets.</div>`;
+    </div>` : `<div style="margin-top:12px;color:var(--muted);font-size:11px;">You are caring for the maximum ${PET_MAX}/${PET_MAX} pets${fzSlots?' (your fused pet uses 2 slots)':''}.</div>`;
   content.innerHTML = (active.length?`<div class="pet-grid">${active.map(petCard).join('')}</div>`:`<div class="pet-empty">No pet yet. Choose an egg below and care for it 3 times to hatch your new companion. 🐣</div>`) + buy +
     (dead.length?`<div style="margin-top:10px;color:var(--muted);font-size:10px;">Pet memories: ${dead.map(p=>escapeHtml(p.name||'Pet')).join(', ')}</div>`:'');
 }
@@ -9116,6 +9117,7 @@ async function bsaAct(kind, id, prize){
 <script src="holidays.js"></script>
 <script src="bingo-auto.js"></script>
 <script src="bingo-extras.js"></script>
+<script src="fusion-lab.js"></script>
 <button class="fs-toggle" id="fsToggle" onclick="toggleFullScreen()" title="Fill the whole screen (Esc to exit)">⛶ Full screen</button>
 <script>
 function toggleFullScreen(){const el=document.documentElement;if(!document.fullscreenElement){const r=el.requestFullscreen||el.webkitRequestFullscreen;if(r){const p=r.call(el);if(p&&p.catch)p.catch(()=>{});}}else{(document.exitFullscreen||document.webkitExitFullscreen).call(document);}}

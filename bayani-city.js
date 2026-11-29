@@ -583,7 +583,7 @@ function bcAdminRender(){
   h += `<div class="panel"><div class="panel-title">🎟️ Vouchers</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Players use them from their Player page. Free BINGO card: during a running game. Free spin: a Spin the Wheel spin at the minimum bet, paid by the house. Pet Care Pack: 3 free feed / play / bath actions.</div>
     <div class="pra-form"><div class="pra-f"><label>Player</label><select id="bcaVP">${rosterOpts()}</select></div>
-      <div class="pra-f"><label>Voucher</label><select id="bcaVK">${VKINDS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+      <div class="pra-f"><label>Voucher</label><select id="bcaVK">${VKINDS.concat(window.FUSION_VKINDS || []).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
       <div class="pra-f"><label>How many</label><input type="number" min="1" max="10" value="1" id="bcaVQ"></div>
       <div class="pra-f"><label>Note<small>shown to the player</small></label><input type="text" maxlength="60" id="bcaVN" placeholder="Gift from admin"></div></div>
     <div class="pra-save">${amsg('voucher')}<span><button class="btn btn-gold btn-sm" onclick="bcAdminGrant()">🎁 Give voucher</button></span></div>

@@ -106,6 +106,9 @@ async function spend(amount, reason){
   try { if(typeof refreshTokenBalance === 'function') refreshTokenBalance(); } catch(e){}
   return j;
 }
+// 🧪 Fusion Lab: a fused pet with the matching ability makes one power-up free per game (not in Blackout)
+const fzHas = (k, g) => { try { return !!(window.FUSION && window.FUSION.hasFree(k, g) && !isBlackout(g && g.pattern)); } catch(e){ return false; } };
+async function fzFree(k, g){ try { return fzHas(k, g) && await window.FUSION.freePup(k, g, isBlackout(g.pattern)); } catch(e){ return false; } }
 async function refundSelf(amount){ try { const p = me(); if(p && amount > 0){ await giveTokens(POOL(), p.id, amount, 'bingo_refund'); if(typeof refreshTokenBalance === 'function') refreshTokenBalance(); } } catch(e){ alog(`⚠️ Refund of ${amount} failed — award manually.`, 'err'); } }
 async function payMany(list){ // [{pid, amount, why}] → names that got paid
   const ok = [], bad = [];
@@ -475,8 +478,8 @@ window.bxPower = async kind => {
     const xu = read(g, p.id, 'xu');
     if(kind === 'bantay'){
       if(xu.bantay) throw new Error('Nagamit mo na ang Bantay ngayong game.');
-      await spend(c.pups.bantay, 'bantay'); charged = c.pups.bantay;
-      await afterTransfer();
+      if(await fzFree('bantay', g)) flash('🧬 Free Bantay from your fused pet!');
+      else { await spend(c.pups.bantay, 'bantay'); charged = c.pups.bantay; await afterTransfer(); }
       const g2 = cur(g);
       bag(g2, p.id, 'xu').bantay = String(nDrawn(g2));
       await saveDB();
@@ -486,8 +489,8 @@ window.bxPower = async kind => {
       decorateCards();
     } else if(kind === 'doble'){
       if(xu.doble) throw new Error('Nagamit mo na ang Doble ngayong game.');
-      await spend(c.pups.doble, 'doble'); charged = c.pups.doble;
-      await afterTransfer();
+      if(await fzFree('doble', g)) flash('🧬 Free Doble from your fused pet!');
+      else { await spend(c.pups.doble, 'doble'); charged = c.pups.doble; await afterTransfer(); }
       bag(cur(g), p.id, 'xu').doble = 'ready';
       await saveDB();
       charged = 0;
@@ -505,8 +508,7 @@ async function useWild(ci, cell){
     if(read(g, p.id, 'xu').wild) throw new Error('Nagamit mo na ang Wild Daub.');
     const card = cardsOf(g, p.id)[ci]; if(!card || card.grid[cell] === 'FREE') throw new Error('Pumili ng number cell.');
     const mk = marksOf(g, p.id, ci); if(mk[String(cell)]) throw new Error('Naka-mark na ang number na iyan — pumili ng hindi pa naka-mark.');
-    await spend(c.pups.wild, 'wild_daub'); charged = c.pups.wild;
-    await afterTransfer();
+    if(!(await fzFree('wild', g))){ await spend(c.pups.wild, 'wild_daub'); charged = c.pups.wild; await afterTransfer(); }
     const g2 = cur(g);
     bag(g2, p.id, 'xu').wild = `${ci}:${cell}`;
     bag(g2, p.id, String(ci))[String(cell)] = '⭐';
@@ -720,7 +722,7 @@ function renderPanel(g, c, T, J){
     const xu = read(g, p.id, 'xu');
     const wildReady = n >= c.pups.wildAfter;
     const btn = (k, ic, name, desc, cost, used, disabled, on) =>
-      `<button type="button" class="${on ? 'on' : ''}" ${used || disabled || ui.busy ? 'disabled' : ''} onclick="bxPower('${k}')"><b>${ic} ${name}</b><small>${desc}</small><i>${used ? 'Used this game' : cost + ' 🪙'}</i></button>`;
+      `<button type="button" class="${on ? 'on' : ''}" ${used || disabled || ui.busy ? 'disabled' : ''} onclick="bxPower('${k}')"><b>${ic} ${name}</b><small>${desc}</small><i>${used ? 'Used this game' : fzHas(k, g) ? '🧬 FREE' : cost + ' 🪙'}</i></button>`;
     out.push(box('⚡ Power-ups', 'one each per game', `<div class="bx-pu">
       ${btn('bantay', '🛡️', 'Bantay', 'Ipakita ang mga natawag na hindi mo pa na-mark.', c.pups.bantay, !!xu.bantay, false, false)}
       ${btn('wild', '⭐', 'Wild Daub', wildReady ? 'I-mark ang kahit anong isang number.' : `Unlocks at ball ${c.pups.wildAfter} (${c.pups.wildAfter - n} pa).`, c.pups.wild, !!xu.wild, !wildReady, ui.wild)}

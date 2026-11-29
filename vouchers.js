@@ -31,10 +31,16 @@ function render(){
   if(!list.length && !V.msg){ el.style.display = 'none'; return; }
   el.style.display = '';
   const g = DB.game, gameOn = !!(g && g.active && !g.ended);
+  const blackoutOn = !!(g && g.pattern && Array.isArray(g.pattern.cells) && g.pattern.cells.length === 25 && g.pattern.cells.every(Boolean));
   const pets = ((DB.pets || {})[currentPlayer.id] || []).filter(p => p && p.status === 'alive');
   const rows = list.map(v => {
     let act = '';
-    if(v.kind === 'bingo_card') act = `<button class="btn btn-gold btn-sm" ${V.busy || !gameOn ? 'disabled' : ''} onclick="vchUse('${esc(v.id)}')">${gameOn ? 'Use now' : 'Wait for a game'}</button>`;
+    const fzCat = (window.FUSION_CATS || []).find(c => c.k === v.kind);
+    if(v.kind === 'bingo_card' && /blackout/i.test(v.name || '')){ // Fusion Lab trade: Blackout games only
+      act = `<button class="btn btn-gold btn-sm" ${V.busy || !(gameOn && blackoutOn) ? 'disabled' : ''} onclick="vchUse('${esc(v.id)}')">${gameOn && blackoutOn ? 'Use now' : 'Blackout games only'}</button>`;
+    }
+    else if(v.kind === 'bingo_card') act = `<button class="btn btn-gold btn-sm" ${V.busy || !gameOn ? 'disabled' : ''} onclick="vchUse('${esc(v.id)}')">${gameOn ? 'Use now' : 'Wait for a game'}</button>`;
+    else if(fzCat) act = `<button class="btn btn-outline btn-sm" onclick="gpGo('fusion')">🧪 Fusion Lab</button>`;
     else if(v.kind === 'spin') act = `<button class="btn btn-gold btn-sm" ${V.busy ? 'disabled' : ''} onclick="vchUse('${esc(v.id)}')">Spin free</button>`;
     else if(v.kind === 'pet_care_pack'){
       if(!pets.length) act = `<small>Hatch a pet first.</small>`;
@@ -44,8 +50,8 @@ function render(){
           <span class="vch-btns">${[['feed','🍖'],['play','🎾'],['bath','🫧']].map(([c, i]) => `<button class="btn btn-gold btn-sm" ${V.busy ? 'disabled' : ''} onclick="vchUse('${esc(v.id)}','${c}')">${i}</button>`).join('')}</span>`;
       }
     }
-    return `<div class="vch-row"><div class="vch-ic">${ICON[v.kind] || '🎟️'}</div>
-      <div class="vch-main"><b>${esc(v.name || v.kind)}</b>${v.uses > 1 ? ` <span class="vch-uses">×${v.uses}</span>` : ''}<small>${esc(v.from || '')}</small><small class="vch-how">${HOW[v.kind] || ''}</small></div>
+    return `<div class="vch-row"><div class="vch-ic">${ICON[v.kind] || ((window.FUSION_CATS || []).find(c => c.k === v.kind) || {}).ic || '🎟️'}</div>
+      <div class="vch-main"><b>${esc(v.name || ((window.FUSION_CATS || []).find(c => c.k === v.kind) || {}).n || v.kind)}</b>${v.uses > 1 ? ` <span class="vch-uses">×${v.uses}</span>` : ''}<small>${esc(v.from || '')}</small><small class="vch-how">${HOW[v.kind] || ((window.FUSION_CATS || []).some(c => c.k === v.kind) ? 'Fusion catalyst: used up when you fuse two pets in the Fusion Lab.' : '')}</small></div>
       <div class="vch-act">${act}</div></div>`;
   }).join('');
   el.innerHTML = `<div class="gp-hdr"><h3>🎟️ My Vouchers</h3><span class="gp-badge">${list.length}</span></div>
