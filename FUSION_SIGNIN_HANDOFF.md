@@ -83,3 +83,40 @@ Notes:
 4. Five wrong PINs: locked for 15 minutes.
 5. Admin → 🔐 Fusion PINs → reset: the player is asked to create a new PIN.
 6. Calling any op with another player's `playerId` and your token: `auth:true` (refused).
+
+
+---
+
+## UPDATE: one-time setup codes (closes the "claim first" gap)
+
+Viktor's fix, approved by Sir Rendy. **The front-end is already updated** to these exact names.
+
+**Table:** add 2 columns
+```sql
+alter table bingo_fusion_auth alter column pin_hash drop not null, alter column salt drop not null;
+alter table bingo_fusion_auth add column if not exists setup_hash text, add column if not exists setup_exp timestamptz;
+```
+
+**Admin `adminAction: 'setup_code'`** (admin PIN check), payload `{ playerId }`:
+- Make an 8-character code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no 0/O/1/I/L).
+- Upsert the row: `setup_hash = sha(code + PEPPER)`, `setup_exp = now + 48 h`, **and clear** `pin_hash`, `salt`, `token_hash`, `token_exp`, `fails`, `locked_until` (so a new code also signs out the old PIN).
+- Return `{ ok:true, code, expiresAt }`. The code is only shown to the admin once.
+- This **replaces** `pin_reset`. Remove it.
+
+**Player `op:'pin_set'`**, body `{ pin, setupCode }`:
+- Refuse unless the row has `setup_hash`, `setup_exp > now`, and `sha(upper(setupCode) + PEPPER) === setup_hash`. Error: `"That setup code isn't right or has expired. Ask Sir Rendy for a new one."`
+- Count wrong codes in `fails` with the same 5-tries / 15-minute lock as `login`.
+- On success: save the PIN (salt + hash), set `setup_hash = null`, `setup_exp = null` (single use), then `issueToken`.
+- A player with a PIN and no active setup code gets `"You already have a Fusion PIN."`
+
+**Auth reply / `get`:**
+- `pinSet` = the row has a `pin_hash`.
+- Admin `get` → `pins` lists only players with a `pin_hash`.
+
+**`login` and token checks:** unchanged.
+
+**Test:**
+1. `pin_set` with no code → refused.
+2. Admin "get code" → code shown. `pin_set` with the wrong code 5× → locked. With the right code → PIN saved and signed in. The same code again → refused.
+3. "Reset code" for a player with a PIN → their old token and PIN stop working. The new code lets them set a new PIN.
+4. A code older than 48 h → refused.

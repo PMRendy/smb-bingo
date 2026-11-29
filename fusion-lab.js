@@ -273,20 +273,22 @@ function pinHtml(){
   return `<div class="gp-card" style="max-width:460px"><span class="fz-tag">🔐 Fusion PIN</span>
     <h2 style="margin:6px 0 4px;color:var(--white)">${set ? 'Enter your Fusion PIN' : 'Create your Fusion PIN'}</h2>
     <p class="fz-sub" style="margin:0 0 12px">${set ? `Fusing uses up pets for good, so the Lab asks for your own PIN. Hi ${esc(m ? m.name : '')}!`
-      : `Fusing uses up pets for good, so the Lab is protected by a PIN only you know (4–6 digits). Don't use your BINGO login PIN or 1234.`}</p>
+      : `Fusing uses up pets for good, so the Lab is protected by a PIN only you know (4–6 digits). Don't use your BINGO login PIN or 1234. You also need the one-time setup code Sir Rendy sends you.`}</p>
     <input id="fzPin1" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="${set ? 'Your Fusion PIN' : 'New PIN'}" style="margin:0 0 8px">
-    ${set ? '' : '<input id="fzPin2" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Type it again" style="margin:0 0 8px">'}
+    ${set ? '' : '<input id="fzPin2" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Type it again" style="margin:0 0 8px"><input id="fzCode" type="text" maxlength="12" autocomplete="off" placeholder="Setup code from Sir Rendy" style="margin:0 0 8px;text-transform:uppercase">'}
     <button class="btn btn-gold" ${F.busy ? 'disabled' : ''} onclick="fzPin(${set ? 'false' : 'true'})">${set ? '🔓 Open the Lab' : '🔐 Save my PIN'}</button>
     ${F.authErr || F.msg ? `<div class="fz-msg" style="color:var(--danger,#ff8f8f)">${esc(F.msg || F.authErr)}</div>` : ''}
-    <div class="fz-sub" style="margin-top:10px">${set ? 'Forgot it? Ask Sir Rendy to reset your Fusion PIN.' : 'You stay signed in on this browser tab for the shift.'}</div></div>`;
+    <div class="fz-sub" style="margin-top:10px">${set ? 'Forgot it? Ask Sir Rendy for a new setup code.' : "No code yet? Ask Sir Rendy. You stay signed in on this browser tab for the shift."}</div></div>`;
 }
 window.fzPin = async create => {
   const p1 = (document.getElementById('fzPin1') || {}).value || '', p2 = (document.getElementById('fzPin2') || {}).value || '';
+  const code = ((document.getElementById('fzCode') || {}).value || '').trim().toUpperCase();
+  if(create && !/^[A-Z0-9]{6,12}$/.test(code)){ F.msg = 'Type the setup code Sir Rendy sent you.'; F.forcePin = true; return render(); }
   if(!/^\d{4,6}$/.test(p1)){ F.msg = 'Use 4 to 6 digits.'; F.forcePin = true; return render(); }
   if(create && p1 !== p2){ F.msg = "The two PINs don't match."; F.forcePin = true; return render(); }
   if(create && (p1 === '1234' || /^(\d)\1+$/.test(p1))){ F.msg = 'Pick a less obvious PIN.'; F.forcePin = true; return render(); }
   F.busy = true; F.msg = ''; F.forcePin = true; render();
-  const j = await api({ op: create ? 'pin_set' : 'login', pin:p1 });
+  const j = await api(create ? { op:'pin_set', pin:p1, setupCode:code } : { op:'login', pin:p1 });
   F.busy = false;
   if(j && j.ok && j.token){ const m = me(); if(m) tokSet(m.id, j.token); F.authErr = ''; F.msg = ''; await load(true); }
   else { F.msg = (j && j.error) || 'Could not sign in. Try again.'; F.forcePin = true; render(); }
@@ -526,8 +528,9 @@ function faRender(){
         <td><button class="btn btn-outline btn-sm" onclick="faRemove('${esc(x.playerId)}')">Remove</button></td></tr>`).join('')}</table></div>` : '<div class="empty-state">None yet.</div>'}</div>`;
   const pins = j.pins || {}, roster = (DB.players || []).filter(p => p.active !== false);
   h += `<div class="panel"><div class="panel-title">🔐 Fusion PINs</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Each player creates their own PIN the first time they open the Lab. Reset it if someone forgets theirs, or if a PIN was set by the wrong person. They create a new one on their next visit.</div>
-    ${roster.length ? `<div class="fz-row" style="gap:6px">${roster.map(p => `<span class="fz-pill ${pins[p.id] ? 'green' : ''}">${esc(p.name)} ${pins[p.id] ? `🔐 <a href="#" style="color:inherit" onclick="faPinReset('${esc(p.id)}','${esc(p.name)}');return false">reset</a>` : '· no PIN yet'}</span>`).join('')}</div>` : '<div class="empty-state">No roster loaded.</div>'}</div>`;
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px">To set up (or reset) a player's Fusion PIN, get a one-time setup code and send it to them privately (Slack DM). They type it once while creating their PIN. Codes expire after 48 hours. Getting a new code signs out their old PIN.</div>
+    ${FA.code ? `<div class="fz-msg" style="color:var(--gold)">🔑 Setup code for <b>${esc(FA.code.name)}</b>: <b style="font-size:18px;letter-spacing:.12em">${esc(FA.code.code)}</b> · send it privately · expires ${esc(new Date(FA.code.exp).toLocaleString('en-US', { timeZone:'Asia/Manila', month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }))} PHT</div>` : ''}
+    ${roster.length ? `<div class="fz-row" style="gap:6px;margin-top:8px">${roster.map(p => `<span class="fz-pill ${pins[p.id] ? 'green' : ''}">${esc(p.name)} ${pins[p.id] ? '🔐' : '· no PIN'} <a href="#" style="color:inherit" onclick="faSetupCode('${esc(p.id)}','${esc(p.name)}');return false">${pins[p.id] ? 'reset code' : 'get code'}</a></span>`).join('')}</div>` : '<div class="empty-state">No roster loaded.</div>'}</div>`;
   h += `<div class="panel"><div class="panel-title">⚙️ Prices & rules</div>
     ${NUMS.map(([g, fs]) => `<div class="pra-sec">${g}</div><div class="pra-form">${fs.map(num).join('')}</div>`).join('')}
     <div class="pra-sec">Ability pool (new fusions and re-rolls only roll abilities that are On)</div>
@@ -548,10 +551,11 @@ window.faSave = async () => {
   if(FA.ok && j.settings) FA.data.settings = j.settings;
   faRender();
 };
-window.faPinReset = async (pid, name) => {
-  if(!confirm(`Reset ${name}'s Fusion PIN? They'll be signed out and create a new PIN on their next visit.`)) return;
-  const j = await adminCall('pin_reset', { playerId:pid });
-  FA.ok = !!(j && j.ok); FA.msg = FA.ok ? `🔐 ${name}'s PIN was reset.` : '⚠ ' + ((j && j.error) || 'Failed'); faLoad();
+window.faSetupCode = async (pid, name) => {
+  if(!confirm(`Make a one-time setup code for ${name}?${'\n\n'}If they already have a Fusion PIN, it stops working and they set a new one with this code.`)) return;
+  const j = await adminCall('setup_code', { playerId:pid });
+  if(j && j.ok && j.code){ FA.code = { name, code:j.code, exp:j.expiresAt }; FA.ok = true; FA.msg = ''; } else { FA.ok = false; FA.msg = '⚠ ' + ((j && j.error) || 'Failed'); }
+  faLoad();
 };
 window.faRemove = async pid => {
   if(!confirm('Remove this fused pet? Nothing is refunded.')) return;
