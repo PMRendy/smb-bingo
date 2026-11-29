@@ -223,15 +223,16 @@ function injectPlayer(){
   if(nav && !nav.querySelector('[data-v="fusion"]')){
     const b = document.createElement('button'); b.className = 'sub'; b.dataset.v = 'fusion'; b.setAttribute('onclick', "gpGo('fusion')");
     b.innerHTML = '🧪 Fusion Lab <span class="gp-cnt" id="gpCntFusion"></span>';
-    const after = nav.querySelector('[data-v="park"]') || nav.querySelector('[data-v="race"]');
+    // lives in the Store group, right after Shop / Avatar Studio
+    const after = nav.querySelector('[data-v="avatar"]') || nav.querySelector('[data-v="shop"]');
     after ? after.after(b) : nav.appendChild(b);
   }
   const games = document.querySelector('#gpv-player .gp-games');
   if(games && !document.getElementById('gpTileFusion')){
     const d = document.createElement('div'); d.className = 'gp-game'; d.setAttribute('onclick', "gpGo('fusion')");
     d.innerHTML = '<span class="ic">🧪</span><b>Fusion Lab</b><span class="gp-left" id="gpTileFusion">Coming soon</span>';
-    const park = document.getElementById('gpTilePark'), shop = Array.from(games.children).find(x => (x.getAttribute('onclick') || '').includes("'shop'"));
-    park ? park.closest('.gp-game').after(d) : shop ? games.insertBefore(d, shop) : games.appendChild(d);
+    const shop = Array.from(games.children).find(x => (x.getAttribute('onclick') || '').includes("'shop'"));
+    shop ? shop.after(d) : games.appendChild(d);
   }
   const anyView = document.querySelector('.gp-view');
   if(anyView && !document.getElementById('gpv-fusion')){
