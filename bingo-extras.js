@@ -106,6 +106,7 @@ async function spend(amount, reason){
   try { if(typeof refreshTokenBalance === 'function') refreshTokenBalance(); } catch(e){}
   return j;
 }
+async function refundSelf(amount){ try { const p = me(); if(p && amount > 0){ await giveTokens(POOL(), p.id, amount, 'bingo_refund'); if(typeof refreshTokenBalance === 'function') refreshTokenBalance(); } } catch(e){ alog(`⚠️ Refund of ${amount} failed — award manually.`, 'err'); } }
 async function payMany(list){ // [{pid, amount, why}] → names that got paid
   const ok = [], bad = [];
   for(const it of list){
@@ -405,12 +406,14 @@ let ui = { letter:null, stake:1, busy:false, wild:false, msg:null, luckyDraft:''
 const flash = (text, kind) => { ui.msg = { text, kind:kind || 'ok', at:Date.now() }; render(true); };
 
 async function fresh(){ try { await loadDB(); } catch(e){} return DB.game; }
+// DB.game is replaced by every poll — after any await, write to the CURRENT game object
+function cur(g0){ const g = DB.game; if(!g || !g0 || g.id !== g0.id) throw new Error('Nagbago ang game — try ulit.'); return g; }
 
 window.bxHulaLetter = l => { ui.letter = l; render(true); };
 window.bxHulaStake = s => { ui.stake = s; render(true); };
 window.bxHulaLock = async () => {
   const p = me(), c = cfg(); if(!p || ui.busy || !ui.letter) return;
-  const shown = nDrawn(DB.game);
+  const shown = nDrawn(DB.game); let charged = 0;
   ui.busy = true; render(true);
   try {
     const g = await fresh();
@@ -420,14 +423,15 @@ window.bxHulaLock = async () => {
     if(k >= 75) throw new Error('Wala nang bola.');
     if(read(g, p.id, 'xh')[String(k)]) throw new Error('May hula ka na para sa susunod na bola.');
     const stake = Math.max(1, Math.min(c.hula.max, ui.stake));
-    await spend(stake, 'hula');
-    const xu = read(g, p.id, 'xu'), doble = xu.doble === 'ready';
-    bag(g, p.id, 'xh')[String(k)] = `${ui.letter}|${stake}|${doble ? 'd' : ''}|${Date.now()}`;
-    if(doble) bag(g, p.id, 'xu').doble = 'used:' + k;
+    await spend(stake, 'hula'); charged = stake;
+    const g2 = cur(g), xu = read(g2, p.id, 'xu'), doble = xu.doble === 'ready';
+    bag(g2, p.id, 'xh')[String(k)] = `${ui.letter}|${stake}|${doble ? 'd' : ''}|${Date.now()}`;
+    if(doble) bag(g2, p.id, 'xu').doble = 'used:' + k;
     await saveDB();
+    charged = 0;
     flash(`🔮 Locked: ${ui.letter} for ${stake} 🪙 — panalo ${stake * c.hula.mult * (doble ? 2 : 1)} 🪙 kapag ${ui.letter} ang susunod na bola.`);
     ui.letter = null;
-  } catch(e){ flash(e.message, 'err'); }
+  } catch(e){ if(charged) await refundSelf(charged); flash(e.message + (charged ? ' (Tokens refunded.)' : ''), 'err'); }
   finally { ui.busy = false; render(true); }
 };
 
@@ -458,45 +462,49 @@ window.bxPower = async kind => {
     if(ui.wild) flash(`⭐ Wild Daub: i-tap ang kahit anong unmarked number sa card mo (${c.pups.wild} 🪙). Tap ulit ang button para i-cancel.`);
     return;
   }
-  ui.busy = true; render(true);
+  ui.busy = true; render(true); let charged = 0;
   try {
     const g = await fresh(); if(!live(g)) throw new Error('Walang live game.');
     const xu = read(g, p.id, 'xu');
     if(kind === 'bantay'){
       if(xu.bantay) throw new Error('Nagamit mo na ang Bantay ngayong game.');
-      await spend(c.pups.bantay, 'bantay');
-      bag(g, p.id, 'xu').bantay = String(nDrawn(g));
+      await spend(c.pups.bantay, 'bantay'); charged = c.pups.bantay;
+      const g2 = cur(g);
+      bag(g2, p.id, 'xu').bantay = String(nDrawn(g2));
       await saveDB();
-      const miss = missedCells(g, p.id).length;
+      charged = 0;
+      const miss = missedCells(DB.game, p.id).length;
       flash(miss ? `🛡️ Bantay: ${miss} drawn number${miss === 1 ? '' : 's'} ang hindi mo pa na-mark — naka-pula na sa card mo!` : '🛡️ Bantay: walang na-miss. Galing!', miss ? 'err' : 'ok');
       decorateCards();
     } else if(kind === 'doble'){
       if(xu.doble) throw new Error('Nagamit mo na ang Doble ngayong game.');
-      await spend(c.pups.doble, 'doble');
-      bag(g, p.id, 'xu').doble = 'ready';
+      await spend(c.pups.doble, 'doble'); charged = c.pups.doble;
+      bag(cur(g), p.id, 'xu').doble = 'ready';
       await saveDB();
+      charged = 0;
       flash(`✖️2 Doble ready! Ang susunod mong Hula ng Bola ay ${c.hula.mult * 2}× ang bayad.`);
     }
-  } catch(e){ flash(e.message, 'err'); }
+  } catch(e){ if(charged) await refundSelf(charged); flash(e.message + (charged ? ' (Tokens refunded.)' : ''), 'err'); }
   finally { ui.busy = false; render(true); }
 };
 
 async function useWild(ci, cell){
   const p = me(), c = cfg(); if(!p || ui.busy) return;
-  ui.busy = true;
+  ui.busy = true; let charged = 0;
   try {
     const g = await fresh(); if(!live(g)) throw new Error('Walang live game.');
     if(read(g, p.id, 'xu').wild) throw new Error('Nagamit mo na ang Wild Daub.');
     const card = cardsOf(g, p.id)[ci]; if(!card || card.grid[cell] === 'FREE') throw new Error('Pumili ng number cell.');
     const mk = marksOf(g, p.id, ci); if(mk[String(cell)]) throw new Error('Naka-mark na ang number na iyan — pumili ng hindi pa naka-mark.');
-    await spend(c.pups.wild, 'wild_daub');
-    bag(g, p.id, 'xu').wild = `${ci}:${cell}`;
-    bag(g, p.id, String(ci))[String(cell)] = '⭐';
+    await spend(c.pups.wild, 'wild_daub'); charged = c.pups.wild;
+    const g2 = cur(g);
+    bag(g2, p.id, 'xu').wild = `${ci}:${cell}`;
+    bag(g2, p.id, String(ci))[String(cell)] = '⭐';
     await saveDB({ playerId:p.id, cardIndex:ci, cellIndex:cell, mark:'⭐' });
-    ui.wild = false;
+    charged = 0; ui.wild = false;
     flash(`⭐ Wild Daub sa ${fullAt(card.grid, cell)} — counted na 'yan sa card mo!`);
     try { if(typeof refreshPlayerScreen === 'function') await refreshPlayerScreen(); } catch(e){}
-  } catch(e){ ui.wild = false; flash(e.message, 'err'); }
+  } catch(e){ ui.wild = false; if(charged) await refundSelf(charged); flash(e.message + (charged ? ' (Tokens refunded.)' : ''), 'err'); }
   finally { ui.busy = false; render(true); decorateCards(); }
 }
 

@@ -3,6 +3,8 @@
 //  v1.1 · 2026-11-29 · load after holidays.js, before bingo-extras.js. No new backend: uses the same shared
 //  /state game (saveDB / loadDB) and Slack relay the BINGO page already uses.
 //  v1.1: the 🏢 Client Pod Night day (bingo-extras.js) gets its own start time + lobby.
+//  v1.2: 🏆 Blackout Friday — the only PHP-prize game (always Blackout, own time/lobby/pacing,
+//        every Friday or every 2 weeks). All other auto games pay SMB Tokens only.
 //
 //  ⏰ AUTO START (Admin → BINGO → ⚙️ Settings)
 //   • The lobby opens N min before the start time (RSVP, card buying, Ask/Give),
@@ -41,11 +43,14 @@ const DEFAULTS = {
   pattern:'random', prize:'PHP 300', tokenPrize:0,
   skipHolidays:true, slack:true, skipKey:null,
   v:{ on:false, windowMin:5, penalty:'lock5' },
+  // 🏆 Blackout Friday: the only game with a PHP prize. Mon–Thu games pay SMB Tokens only.
+  fri:{ on:true, weeks:1, anchor:'', startTime:'00:00', lobbyMin:120, prize:'PHP 300', pace:'end', every:4, endTime:'06:00' },
 };
 function cfg(){
   const c = Object.assign({}, DEFAULTS, DB.autoBingo || {});
   c.v = Object.assign({}, DEFAULTS.v, (DB.autoBingo && DB.autoBingo.v) || {});
   if(!Array.isArray(c.days)) c.days = DEFAULTS.days.slice();
+  c.fri = Object.assign({}, DEFAULTS.fri, (DB.autoBingo && DB.autoBingo.fri) || {});
   return c;
 }
 const isAdminTab = () => typeof _adminPinSession !== 'undefined' && !!_adminPinSession;
@@ -67,21 +72,34 @@ function podSched(){
   try { const p = typeof window.bxPodSchedule === 'function' ? window.bxPodSchedule() : null; return p && p.on ? p : null; } catch(e){ return null; }
 }
 function isPodTs(ts){ const p = podSched(); return !!(p && etDow(ts) === p.dow); }
-function lobbyFor(c, ts){ return isPodTs(ts) ? podSched().lobbyMin : c.lobbyMin; }
+// 🏆 Blackout Friday: Fridays (US date of the shift); "every 2 weeks" counts from the anchor Friday
+function isFriTs(c, ts){
+  const f = c.fri; if(!f || !f.on || etDow(ts) !== 5) return false;
+  if(Number(f.weeks) !== 2 || !/^\d{4}-\d{2}-\d{2}$/.test(f.anchor || '')) return true;
+  const wk = Math.round((Date.parse(etISO(ts) + 'T12:00:00Z') - Date.parse(f.anchor + 'T12:00:00Z')) / (7 * 864e5));
+  return wk % 2 === 0;
+}
+// Special day (Pod Night / Blackout Friday) for a start time, or null for a regular Mon–Thu game
+function specialFor(c, ts){
+  if(isPodTs(ts)){ const p = podSched(); return { kind:'pod', startTime:p.startTime, lobbyMin:p.lobbyMin }; }
+  if(isFriTs(c, ts)) return { kind:'fri', startTime:c.fri.startTime, lobbyMin:c.fri.lobbyMin };
+  return null;
+}
+function lobbyFor(c, ts){ const s = specialFor(c, ts); return s ? s.lobbyMin : c.lobbyMin; }
 
 // Next scheduled start (or the one in progress, up to 30 min after start time)
 function nextStart(c, now){
   now = now || Date.now();
   const p = phtParts(now), pod = podSched();
-  const times = [...new Set([c.on ? c.startTime : null, pod ? pod.startTime : null].filter(Boolean))];
+  const times = [...new Set([c.on ? c.startTime : null, pod ? pod.startTime : null, c.fri.on ? c.fri.startTime : null].filter(Boolean))];
   let best = null;
   for(let k = -1; k <= 10; k++){
     for(const t of times){
       const ts = phtAt(p.y, p.m, p.d + k, t);
       if(ts + 30 * MIN < now) continue;
       const dow = etDow(ts);                                     // shift day = US date of that shift
-      const podDay = !!(pod && dow === pod.dow);
-      if(podDay ? t !== pod.startTime : (!c.on || t !== c.startTime || !c.days.includes(dow))) continue;
+      const sp = specialFor(c, ts);
+      if(sp ? t !== sp.startTime : (!c.on || t !== c.startTime || !c.days.includes(dow))) continue;
       if(c.skipHolidays && holidayAt(ts)) continue;
       if(c.skipKey && c.skipKey === keyFor(ts)) continue;
       if(best === null || ts < best) best = ts;
@@ -90,7 +108,8 @@ function nextStart(c, now){
   }
   return null;
 }
-function intervalFor(c, startTs){
+function intervalFor(c, startTs, friday){
+  if(friday) c = c.fri;                                          // Blackout Friday has its own pacing
   if(c.pace === 'end'){
     let end = phtAt(...Object.values(phtParts(startTs)), c.endTime);
     if(end <= startTs) end += 24 * 60 * MIN;
@@ -124,7 +143,7 @@ async function tick(){
     // 1) Claim window over → announce
     if(live(g) && g.claimWin && now >= g.claimWin.end + waitFor(g.claimWin.host)) return await finalize(false);
     // 2) Auto start (lobby opens before the start time)
-    if(c.on || podSched()){
+    if(c.on || podSched() || c.fri.on){
       const ts = nextStart(c, now);
       if(ts && now >= ts - lobbyFor(c, ts) * MIN && now < ts + 30 * MIN){
         const key = keyFor(ts);
@@ -148,18 +167,23 @@ async function startAuto(ts, key, c){
     if(!(DB.players || []).some(p => p.active !== false)) return;
     try { _endingGame = false; _lastLoggedClaimAt = null; } catch(e){}
     const id = generateId();
-    const pattern = pickPattern(c);
+    const sched = !String(key).startsWith('now-');
+    const fri = sched && isFriTs(c, ts) && !isPodTs(ts);
+    const pattern = fri ? (PATTERNS.find(x => x.name === 'Blackout') || pickPattern(c)) : pickPattern(c);
     const startAt = Math.max(ts, Date.now());
+    const tok = Math.max(0, parseInt(c.tokenPrize, 10) || 0);
     DB.autoBingoRan = key;
     DB.game = {
       id, active:true, ended:false, lobbyOpen:true, rsvpPlayerIds:[], skipPlayerIds:[],
       drawnNumbers:[], calledSet:[], pattern,
-      prize: c.prize || 'PHP 300', tokenPrize: Math.max(0, parseInt(c.tokenPrize, 10) || 0),
+      // Blackout Friday = PHP prize · every other game = SMB Tokens only
+      prize: fri ? (c.fri.prize || 'PHP 300') : (tok ? `${tok} SMB Tokens` : 'SMB Tokens'), tokenPrize: fri ? 0 : tok,
       playerCards:{}, playerMarks:{}, startedAt:Date.now(), lastDrawAt:null, claimedBy:null,
-      autoKey:key, auto:{ startAt, intervalMs:intervalFor(c, startAt), host:TAB, pace:c.pace, stopAt:shiftEndAfter(startAt) },
+      autoKey:key, auto:{ startAt, intervalMs:intervalFor(c, startAt, fri), host:TAB, pace:fri ? c.fri.pace : c.pace, stopAt:shiftEndAfter(startAt) },
       claims:[], claimWin:null,
     };
-    if(!String(key).startsWith('now-') && isPodTs(ts)) DB.game.pod = true;   // 🏢 Client Pod Night
+    if(sched && isPodTs(ts)) DB.game.pod = true;   // 🏢 Client Pod Night
+    if(fri) DB.game.friday = true;                 // 🏆 Blackout Friday
     await saveDBFull();
     await sleep(2000);
     await loadDB();
@@ -167,6 +191,7 @@ async function startAuto(ts, key, c){
     if(c.slack){
       const every = Math.round(DB.game.auto.intervalMs / MIN * 10) / 10;
       let msg = buildStartMessage().replace(/⏰ Bawat .*? minuto, may bagong numero!/, `⏰ Auto-draw: bawat ${every} minuto, may bagong numero!`);
+      if(DB.game.friday) msg = `🏆🏆 *BLACKOUT FRIDAY!* 🏆🏆\nPHP prize ngayong gabi: *${DB.game.prize}* — kailangang ma-BLACKOUT ang buong card! 💸\n\n` + msg;
       msg += `\n\n🤖 *Auto Start:* unang bola at *${fmtT(startAt)} PHT*. Lobby open na — RSVP na!`;
       if(DB.game.pod && typeof window.bxPodSlack === 'function'){ try { msg += '\n\n' + window.bxPodSlack(DB.game); } catch(e){} }
       postToSlack(msg);
@@ -404,10 +429,12 @@ function renderSettings(){
   const pats = `<option value="random" ${c.pattern === 'random' ? 'selected' : ''}>🎲 Random each game</option>` +
     PATTERNS.map((p, i) => `<option value="${i}" ${String(c.pattern) === String(i) ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
   let status = '', tl = '';
-  if(c.on && ts){
-    const iv = intervalFor(c, ts), lastBall = ts + iv * 74, stop = shiftEndAfter(ts);
-    status = `📅 <b>Scheduled</b> · next game ${fmtDT(ts)} PHT · ~${Math.round(iv / MIN * 10) / 10} min per ball`;
-    tl = `<div class="bau-tl"><div><b>${fmtT(ts - c.lobbyMin * MIN)}</b> Lobby opens · RSVP, cards, Ask/Give</div><div><b>${fmtT(ts)}</b> 🎱 First ball (auto)</div>
+  if(ts){
+    const sp = specialFor(c, ts), friTs = !!(sp && sp.kind === 'fri');
+    const iv = intervalFor(c, ts, friTs), lastBall = ts + iv * 74, stop = shiftEndAfter(ts);
+    const kind = friTs ? `🏆 <b>Blackout Friday</b> · ${esc(c.fri.prize)}` : sp ? '🏢 <b>Client Pod Night</b> · tokens' : `🎱 Regular game · ${Number(c.tokenPrize) || 0} SMB Tokens`;
+    status = `📅 <b>Next:</b> ${fmtDT(ts)} PHT · ${kind} · ~${Math.round(iv / MIN * 10) / 10} min per ball`;
+    tl = `<div class="bau-tl"><div><b>${fmtT(ts - lobbyFor(c, ts) * MIN)}</b> Lobby opens · RSVP, cards, Ask/Give</div><div><b>${fmtT(ts)}</b> 🎱 First ball (auto)</div>
       <div><b>${fmtT(ts + iv * 30)}</b> ~Ball 30 · early winners possible</div>
       <div><b>${fmtT(Math.min(lastBall, stop))}</b> ${lastBall > stop ? `Shift ends · auto-draw stops (ball ~${Math.floor((stop - ts) / iv) + 1})` : 'Ball 75 · latest possible finish'}</div></div>`;
   }
@@ -425,13 +452,25 @@ function renderSettings(){
         ? `<div class="bau-row"><label>Draw every<small>Auto-draw interval</small></label><span><input type="number" id="bauEvery" min="1" max="60" value="${c.every}" onchange="bauSet()"> min</span></div>`
         : `<div class="bau-row"><label>Target finish (PHT)<small>Spreads the 75 balls to land by this time</small></label><input type="time" id="bauEnd" value="${esc(c.endTime)}" onchange="bauSet()"></div>`}
       <div class="bau-row"><label>Winning pattern<small>Used by auto-started games</small></label><select id="bauPat" onchange="bauSet()">${pats}</select></div>
-      <div class="bau-row"><label>Prize<small>Shown to players and on Slack</small></label><input type="text" id="bauPrize" value="${esc(c.prize)}" style="width:140px" onchange="bauSet()"></div>
-      <div class="bau-row"><label>Token prize pot<small>Optional · split evenly among winners</small></label><span><input type="number" id="bauTok" min="0" value="${c.tokenPrize}" onchange="bauSet()"> 🪙</span></div>
+      <div class="bau-row"><label>Mon–Thu prize<small>SMB Tokens only · split evenly among winners · PHP is for Blackout Friday</small></label><span><input type="number" id="bauTok" min="0" value="${Number(c.tokenPrize) || 0}" onchange="bauSet()"> 🪙</span></div>
       <div class="bau-row"><label>Skip holidays<small>Uses the 🎌 Holidays list</small></label>${sw('bauHol', c.skipHolidays)}</div>
       <div class="bau-row"><label>Post to Slack on start<small>Start message + lobby reminder</small></label>${sw('bauSlack', c.slack)}</div>
     </div>
-    ${c.on ? (ts ? `<div class="bau-status">${status}</div>${tl}` : `<div class="bau-status off">No upcoming shift day in the next 10 days — check Shift days.</div>`)
+    ${ts ? `<div class="bau-status">${status}</div>${tl}` : c.on ? `<div class="bau-status off">No upcoming shift day in the next 10 days — check Shift days.</div>`
            : `<div class="bau-status off">Auto start is off — host starts and draws manually.</div>`}
+  </div>
+
+  <div class="panel">
+    <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center">🏆 Blackout Friday ${sw('bauFOn', c.fri.on)}</div>
+    <div style="font-size:12px;color:var(--muted);margin:-4px 0 8px">The only game with a PHP prize. Always Blackout. Runs on Friday shifts (US date) even if Friday isn't ticked above. Mon–Thu games pay SMB Tokens only.</div>
+    <div style="${c.fri.on ? '' : 'opacity:.45'}">
+      <div class="bau-row"><label>How often</label><div class="bau-seg"><button type="button" class="${Number(c.fri.weeks) !== 2 ? 'on' : ''}" onclick="bauFriWeeks(1)">Every Friday</button><button type="button" class="${Number(c.fri.weeks) === 2 ? 'on' : ''}" onclick="bauFriWeeks(2)">Every 2 weeks</button></div></div>
+      ${Number(c.fri.weeks) === 2 ? `<div class="bau-row"><label>A Blackout Friday<small>Pick any Friday that has the game · counts every 2 weeks from it</small></label><input type="date" id="bauFAnchor" value="${esc(c.fri.anchor)}" onchange="bauSet()"></div>` : ''}
+      <div class="bau-row"><label>PHP prize<small>Shown to players and on Slack</small></label><input type="text" id="bauFPrize" value="${esc(c.fri.prize)}" style="width:140px" onchange="bauSet()"></div>
+      <div class="bau-row"><label>First ball (PHT)<small>12:00 AM = midnight after the shift starts</small></label><input type="time" id="bauFStart" value="${esc(c.fri.startTime)}" onchange="bauSet()"></div>
+      <div class="bau-row"><label>Open lobby before start</label><span><input type="number" id="bauFLobby" min="0" max="240" value="${c.fri.lobbyMin}" onchange="bauSet()"> min</span></div>
+      <div class="bau-row"><label>Target finish (PHT)<small>Paces the balls so the Blackout lands near shift end</small></label><input type="time" id="bauFEnd" value="${esc(c.fri.endTime)}" onchange="bauSet()"></div>
+    </div>
     ${c.skipKey && (!ts || c.skipKey !== keyFor(ts)) ? `<div style="font-size:12px;color:var(--muted);margin-top:6px">⏭️ Skipping ${esc(c.skipKey.replace('auto-', '').replace('T', ' '))} UTC · <a href="#" onclick="bauUnskip();return false">undo</a></div>` : ''}
   </div>
 
@@ -468,14 +507,23 @@ window.bauSet = () => {
     draft.lobbyMin = Math.max(0, Math.min(120, parseInt(val('bauLobby'), 10) || 0));
     if(document.getElementById('bauEvery')) draft.every = Math.max(1, Math.min(60, parseInt(val('bauEvery'), 10) || 4));
     if(document.getElementById('bauEnd')) draft.endTime = val('bauEnd') || draft.endTime;
-    draft.pattern = val('bauPat'); draft.prize = (val('bauPrize') || '').trim().slice(0, 40) || 'PHP 300';
+    draft.pattern = val('bauPat');
     draft.tokenPrize = Math.max(0, parseInt(val('bauTok'), 10) || 0);
     draft.skipHolidays = chk('bauHol'); draft.slack = chk('bauSlack');
+  }
+  if(document.getElementById('bauFOn')){
+    draft.fri.on = chk('bauFOn');
+    draft.fri.prize = (val('bauFPrize') || '').trim().slice(0, 40) || 'PHP 300';
+    draft.fri.startTime = val('bauFStart') || draft.fri.startTime;
+    draft.fri.lobbyMin = Math.max(0, Math.min(240, parseInt(val('bauFLobby'), 10) || 0));
+    draft.fri.endTime = val('bauFEnd') || draft.fri.endTime; draft.fri.pace = 'end';
+    if(document.getElementById('bauFAnchor')) draft.fri.anchor = val('bauFAnchor') || '';
   }
   if(document.getElementById('bauPen')) draft.v.penalty = val('bauPen');
   saveMsg = 'Unsaved changes'; saveOk = false; renderSettings();
 };
 window.bauDay = i => { bauSet(); draft.days = draft.days.includes(i) ? draft.days.filter(d => d !== i) : draft.days.concat(i).sort(); renderSettings(); };
+window.bauFriWeeks = w => { bauSet(); draft.fri.weeks = w; renderSettings(); };
 window.bauPace = p => { bauSet(); draft.pace = p; renderSettings(); };
 window.bauWin = m => { bauSet(); draft.v.windowMin = m; renderSettings(); };
 async function persist(next, okMsg){
@@ -552,10 +600,11 @@ function renderPlayer(){
   } else { el.style.display = 'none'; el.innerHTML = ''; }
   // Next auto game on the portal BINGO tiles
   const c = cfg();
-  if(!live(g) && (c.on || podSched())){
+  if(!live(g) && (c.on || podSched() || c.fri.on)){
     const ts = nextStart(c);
     if(ts){
-      const txt = `${isPodTs(ts) ? '🏢 Client Pod Night' : '🤖 Next game'} auto-starts ${fmtDT(ts)} PHT · lobby ${fmtT(ts - lobbyFor(c, ts) * MIN)}`;
+      const sp = specialFor(c, ts);
+      const txt = `${sp && sp.kind === 'fri' ? `🏆 Blackout Friday (${c.fri.prize})` : sp ? '🏢 Client Pod Night' : '🤖 Next game'} auto-starts ${fmtDT(ts)} PHT · lobby ${fmtT(ts - lobbyFor(c, ts) * MIN)}`;
       const bi = document.getElementById('gpBingoInfo'); if(bi) bi.textContent = txt;
       const sb = document.getElementById('gpStatBingoSub'); if(sb) sb.textContent = `Auto-start ${fmtT(ts)} PHT`;
       const tb = document.getElementById('gpTileBingo'); if(tb) tb.textContent = `Our main game • auto ${fmtT(ts)} PHT`;
@@ -579,6 +628,6 @@ setInterval(() => { const a = document.activeElement; if(!(a && a.closest && a.c
 setInterval(tick, 10000);
 setTimeout(tick, 5000);
 // Tabs that are just sitting (login screen etc.) still keep the game state fresh enough to act
-setInterval(() => { if(!busy && ((DB.autoBingo && (DB.autoBingo.on || (DB.game && DB.game.claimWin))) || podSched())) loadDB().catch(() => {}); }, 30000);
-window.bauNextStart = () => { const c = cfg(), ts = nextStart(c); return ts ? { ts, lobbyAt: ts - lobbyFor(c, ts) * MIN, pod: isPodTs(ts) } : null; };
+setInterval(() => { if(!busy && ((DB.autoBingo && (DB.autoBingo.on || (DB.game && DB.game.claimWin))) || podSched() || cfg().fri.on)) loadDB().catch(() => {}); }, 30000);
+window.bauNextStart = () => { const c = cfg(), ts = nextStart(c); const sp = ts && specialFor(c, ts); return ts ? { ts, lobbyAt: ts - lobbyFor(c, ts) * MIN, pod: !!(sp && sp.kind === 'pod'), friday: !!(sp && sp.kind === 'fri') } : null; };
 })();
