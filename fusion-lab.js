@@ -52,32 +52,48 @@ const DEF = { on:false, beta:'', unlockLv:50, fuseCost:150, rerollCost:50, shift
   abil:{ b_wild:true, b_bantay:true, b_doble:true } };
 
 // ── state ──────────────────────────────────────────────────────────────────
-const F = { data:null, off:false, at:0, busy:false, msg:'', ok:true, pick:[], fetching:false };
+const F = { data:null, off:false, at:0, busy:false, msg:'', ok:true, pick:[], fetching:false, pid:undefined, authErr:'' };
 const cfg = () => Object.assign({}, DEF, (F.data && F.data.settings) || {});
 const myFusion = () => (F.data && F.data.me && F.data.me.fusion) || null;
 const myPets = () => { const m = me(); return m ? ((DB.pets || {})[m.id] || []).filter(p => p && p.status === 'alive') : []; };
 const catCount = k => { const m = me(); return m ? ((DB.vouchers || {})[m.id] || []).filter(v => v && v.kind === k).reduce((a, v) => a + (Number(v.uses) || 1), 0) : 0; };
 function isBeta(){ const m = me(), b = String(cfg().beta || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean); return !!(m && b.includes(String(m.name || '').toLowerCase())); }
-function status(){ if(!F.data) return F.off ? 'soon' : 'loading'; if(F.off) return 'soon'; return cfg().on || isBeta() ? 'live' : 'soon'; }
+function status(){ if(!F.data) return F.off ? 'soon' : 'loading'; if(F.off) return 'soon'; if(!(cfg().on || isBeta())) return 'soon'; return F.data.needLogin ? 'login' : 'live'; }
 
+// ── sign-in: personal Fusion PIN, all inside the game app ─────────────────
+// The player creates a 4–6 digit Fusion PIN once; the server checks it and returns a shift-long
+// session token. Every player op sends that token; the server only acts for the matching player.
+const TOK_KEY = pid => 'fzTok:' + pid;
+const tokGet = pid => { try { return sessionStorage.getItem(TOK_KEY(pid)) || ''; } catch(e){ return ''; } };
+const tokSet = (pid, t) => { try { t ? sessionStorage.setItem(TOK_KEY(pid), t) : sessionStorage.removeItem(TOK_KEY(pid)); } catch(e){} };
 async function api(body){
+  const m = me(); if(!m || !m.id) return { ok:false, error:'Login first.' };
+  const pid = m.id;
   try {
-    const m = me();
-    const r = await fetch(GAMES_URL, { method:'POST', headers:{ 'Content-Type':'application/json' },
-      body: JSON.stringify(Object.assign({ action:'fusion', playerId: m ? m.id : '', playerName: m ? m.name : '' }, body)) });
-    const j = await r.json().catch(() => ({}));
-    if(!r.ok && !j.error) return { ok:false, error:'offline' };
+    const r = await fetch(GAMES_URL, { method:'POST', headers:{ 'Content-Type':'application/json' }, cache:'no-store',
+      body: JSON.stringify(Object.assign({ action:'fusion', playerId:pid, playerName:m.name || '', token:tokGet(pid) }, body)),
+      signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined });
+    const j = await r.json().catch(() => null);
+    if(!j || typeof j.ok !== 'boolean') return { ok:false, error: r.ok ? 'Could not confirm. Refresh the Lab before retrying.' : 'offline' };
+    if(j.auth) tokSet(pid, '');                      // token missing/expired/revoked → ask for the PIN again
+    if(!me() || me().id !== pid) return { ok:false, error:'Player changed. Open the Lab again.' };
     return j;
-  } catch(e){ return { ok:false, error:'offline' }; }
+  } catch(e){ return { ok:false, error:'Could not confirm. Refresh the Lab before retrying.' }; }
+}
+function samePlayer(){ // never show one player's Fusion view to another
+  const m = me(), id = m ? m.id : null;
+  if(F.pid !== id){ F.pid = id; F.data = null; F.off = false; F.authErr = ''; F.pick = []; F.msg = ''; }
 }
 async function load(force){
+  samePlayer();
   if(!me() || F.fetching) return;
   if(!force && F.data && Date.now() - F.at < 20000) return render();
   F.fetching = true;
   const j = await api({ op:'state' });
   F.fetching = false; F.at = Date.now();
-  if(j && j.ok){ F.data = j; F.off = false; absorb(j); }
-  else if(!F.data){ F.off = true; }
+  if(j && j.ok){ F.data = j; F.off = false; F.authErr = ''; absorb(j); }
+  else if(j && j.auth){ F.data = { ok:true, needLogin:true, pinSet:!!j.pinSet, settings: j.settings || (F.data && F.data.settings) || {}, me:{} }; F.off = false; F.authErr = j.error || ''; }
+  else { F.data = null; F.off = true; F.authErr = ''; }
   render(); badges();
 }
 function absorb(j){
@@ -93,7 +109,7 @@ async function act(op, extra, okMsg){
   const j = await api(Object.assign({ op }, extra || {}));
   F.busy = false;
   if(j && j.ok){ absorb(j); F.ok = true; F.msg = typeof okMsg === 'function' ? okMsg(j) : (okMsg || ''); }
-  else { F.ok = false; F.msg = j && j.error === 'offline' ? 'Fusion Lab backend is not live yet.' : ((j && j.error) || 'Something went wrong. Try ulit.'); }
+  else { F.ok = false; F.msg = (j && j.error) || 'Something went wrong. Refresh the Lab before retrying.'; setTimeout(() => load(true), 300); }
   try { if(typeof refreshTokenBalance === 'function') refreshTokenBalance(); } catch(e){}
   try { if(typeof renderBingoPetsPanel === 'function') renderBingoPetsPanel(); } catch(e){}
   try { if(typeof window.renderVouchers === 'function') window.renderVouchers(); } catch(e){}
@@ -233,10 +249,15 @@ function badges(){
 const viewOn = () => typeof _gpView !== 'undefined' && _gpView === 'fusion';
 
 function render(){
+  samePlayer();
   const root = document.getElementById('fzRoot'); if(!root) return;
   const st = status();
   if(st === 'loading'){ root.innerHTML = '<div class="gp-card"><div class="empty-state">Loading Fusion Lab…</div></div>'; return; }
   if(st === 'soon'){ root.innerHTML = soonHtml(); return; }
+  if(st === 'login'){ // don't wipe a PIN the player is typing when the 15 s refresh runs
+    const typing = ['fzPin1', 'fzPin2'].some(id => { const el = document.getElementById(id); return el && (el.value || document.activeElement === el); });
+    if(typing && !F.forcePin) return;
+    F.forcePin = false; root.innerHTML = pinHtml(); return; }
   const f = myFusion();
   root.innerHTML = headHtml() + (!f ? labHtml() : f.status === 'pod' ? podHtml(f) : fusedHtml(f));
 }
@@ -247,6 +268,29 @@ function headHtml(){
     <div class="fz-row"><span class="fz-pill gold">🪙 ${c.fuseCost} + 4 catalysts</span><span class="fz-pill violet">🥚 ${c.shifts} working shifts</span><span class="fz-pill red">Uses 2 pet slots</span></div></div>
     ${F.msg ? `<div class="fz-msg" style="color:${F.ok ? 'var(--success,#5BD88A)' : 'var(--danger,#ff8f8f)'}">${esc(F.msg)}</div>` : ''}</div>`;
 }
+function pinHtml(){
+  const set = F.data && F.data.pinSet, m = me();
+  return `<div class="gp-card" style="max-width:460px"><span class="fz-tag">🔐 Fusion PIN</span>
+    <h2 style="margin:6px 0 4px;color:var(--white)">${set ? 'Enter your Fusion PIN' : 'Create your Fusion PIN'}</h2>
+    <p class="fz-sub" style="margin:0 0 12px">${set ? `Fusing uses up pets for good, so the Lab asks for your own PIN. Hi ${esc(m ? m.name : '')}!`
+      : `Fusing uses up pets for good, so the Lab is protected by a PIN only you know (4–6 digits). Don't use your BINGO login PIN or 1234.`}</p>
+    <input id="fzPin1" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="${set ? 'Your Fusion PIN' : 'New PIN'}" style="margin:0 0 8px">
+    ${set ? '' : '<input id="fzPin2" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Type it again" style="margin:0 0 8px">'}
+    <button class="btn btn-gold" ${F.busy ? 'disabled' : ''} onclick="fzPin(${set ? 'false' : 'true'})">${set ? '🔓 Open the Lab' : '🔐 Save my PIN'}</button>
+    ${F.authErr || F.msg ? `<div class="fz-msg" style="color:var(--danger,#ff8f8f)">${esc(F.msg || F.authErr)}</div>` : ''}
+    <div class="fz-sub" style="margin-top:10px">${set ? 'Forgot it? Ask Sir Rendy to reset your Fusion PIN.' : 'You stay signed in on this browser tab for the shift.'}</div></div>`;
+}
+window.fzPin = async create => {
+  const p1 = (document.getElementById('fzPin1') || {}).value || '', p2 = (document.getElementById('fzPin2') || {}).value || '';
+  if(!/^\d{4,6}$/.test(p1)){ F.msg = 'Use 4 to 6 digits.'; F.forcePin = true; return render(); }
+  if(create && p1 !== p2){ F.msg = "The two PINs don't match."; F.forcePin = true; return render(); }
+  if(create && (p1 === '1234' || /^(\d)\1+$/.test(p1))){ F.msg = 'Pick a less obvious PIN.'; F.forcePin = true; return render(); }
+  F.busy = true; F.msg = ''; F.forcePin = true; render();
+  const j = await api({ op: create ? 'pin_set' : 'login', pin:p1 });
+  F.busy = false;
+  if(j && j.ok && j.token){ const m = me(); if(m) tokSet(m.id, j.token); F.authErr = ''; F.msg = ''; await load(true); }
+  else { F.msg = (j && j.error) || 'Could not sign in. Try again.'; F.forcePin = true; render(); }
+};
 function soonHtml(){
   return `<div class="gp-card"><div class="fz-head"><div><span class="fz-tag">● Coming soon</span><h2>🧪 Bayani Fusion Lab</h2>
     <p>Bring two Lv 50 pets and fuse them into one rare pet with game abilities.</p></div>
@@ -386,9 +430,9 @@ if(typeof renderBingoPetsPanel === 'function'){
 // ── API for other modules (bingo-extras power-ups, slot count) ─────────────
 window.FUSION = {
   slotsUsed(){ return myFusion() ? 2 : 0; },
-  live(){ return status() === 'live'; },
+  live(){ samePlayer(); return status() === 'live'; },
   hasFree(pup, g){
-    const f = myFusion(); if(!f || f.status !== 'fused' || !g || !g.id) return false;
+    samePlayer(); const f = myFusion(); if(!f || f.status !== 'fused' || !g || !g.id) return false;
     const k = Object.keys(ABIL).find(x => ABIL[x].pup === pup);
     if(!k || !(f.abil || []).includes(k) || cfg().abil[k] === false) return false;
     return !(f.uses && f.uses[k] === String(g.id));
@@ -397,9 +441,10 @@ window.FUSION = {
     if(blackout) return false;
     const k = Object.keys(ABIL).find(x => ABIL[x].pup === pup);
     if(!k || !window.FUSION.hasFree(pup, g)) return false;
-    const j = await api({ op:'use', ability:k, ref:String(g.id), blackout:!!blackout });
+    const j = await api({ op:'use', ability:k, ref:String(g.id) });
     if(j && j.ok){ absorb(j); badges(); render(); return true; }
-    return false;
+    setTimeout(() => load(true), 300);
+    throw new Error(`🧬 Free power-up not confirmed: ${(j && j.error) || 'try again'}. Walang nabawas na tokens.`);
   },
 };
 
@@ -479,6 +524,10 @@ function faRender(){
       ${fused.map(x => `<tr><td>${esc(x.playerName || x.playerId)}</td><td>${esc(x.name)}</td><td style="color:var(--gold)">${'★'.repeat(x.tier || 1)}</td>
         <td style="font-size:12px">${(x.abil || []).map(k => ABIL[k] ? ABIL[k].n : k).join(' · ')}</td><td>🔥 ${x.streak || 0}</td><td>${x.coach ? '📣' : '—'}</td>
         <td><button class="btn btn-outline btn-sm" onclick="faRemove('${esc(x.playerId)}')">Remove</button></td></tr>`).join('')}</table></div>` : '<div class="empty-state">None yet.</div>'}</div>`;
+  const pins = j.pins || {}, roster = (DB.players || []).filter(p => p.active !== false);
+  h += `<div class="panel"><div class="panel-title">🔐 Fusion PINs</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Each player creates their own PIN the first time they open the Lab. Reset it if someone forgets theirs, or if a PIN was set by the wrong person. They create a new one on their next visit.</div>
+    ${roster.length ? `<div class="fz-row" style="gap:6px">${roster.map(p => `<span class="fz-pill ${pins[p.id] ? 'green' : ''}">${esc(p.name)} ${pins[p.id] ? `🔐 <a href="#" style="color:inherit" onclick="faPinReset('${esc(p.id)}','${esc(p.name)}');return false">reset</a>` : '· no PIN yet'}</span>`).join('')}</div>` : '<div class="empty-state">No roster loaded.</div>'}</div>`;
   h += `<div class="panel"><div class="panel-title">⚙️ Prices & rules</div>
     ${NUMS.map(([g, fs]) => `<div class="pra-sec">${g}</div><div class="pra-form">${fs.map(num).join('')}</div>`).join('')}
     <div class="pra-sec">Ability pool (new fusions and re-rolls only roll abilities that are On)</div>
@@ -498,6 +547,11 @@ window.faSave = async () => {
   FA.ok = !!(j && j.ok); FA.msg = FA.ok ? '✅ Saved.' : '⚠ ' + ((j && j.error) || 'Failed');
   if(FA.ok && j.settings) FA.data.settings = j.settings;
   faRender();
+};
+window.faPinReset = async (pid, name) => {
+  if(!confirm(`Reset ${name}'s Fusion PIN? They'll be signed out and create a new PIN on their next visit.`)) return;
+  const j = await adminCall('pin_reset', { playerId:pid });
+  FA.ok = !!(j && j.ok); FA.msg = FA.ok ? `🔐 ${name}'s PIN was reset.` : '⚠ ' + ((j && j.error) || 'Failed'); faLoad();
 };
 window.faRemove = async pid => {
   if(!confirm('Remove this fused pet? Nothing is refunded.')) return;

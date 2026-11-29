@@ -108,7 +108,9 @@ async function spend(amount, reason){
 }
 // 🧪 Fusion Lab: a fused pet with the matching ability makes one power-up free per game (not in Blackout)
 const fzHas = (k, g) => { try { return !!(window.FUSION && window.FUSION.hasFree(k, g) && !isBlackout(g && g.pattern)); } catch(e){ return false; } };
-async function fzFree(k, g){ try { return fzHas(k, g) && await window.FUSION.freePup(k, g, isBlackout(g.pattern)); } catch(e){ return false; } }
+// Not eligible → false (normal paid use). Eligible but unconfirmed → throws, so the power-up is cancelled
+// with no charge (never turn an unconfirmed free use into a paid one).
+async function fzFree(k, g){ if(!fzHas(k, g)) return false; return await window.FUSION.freePup(k, g, isBlackout(g.pattern)); }
 async function refundSelf(amount){ try { const p = me(); if(p && amount > 0){ await giveTokens(POOL(), p.id, amount, 'bingo_refund'); if(typeof refreshTokenBalance === 'function') refreshTokenBalance(); } } catch(e){ alog(`⚠️ Refund of ${amount} failed — award manually.`, 'err'); } }
 async function payMany(list){ // [{pid, amount, why}] → names that got paid
   const ok = [], bad = [];
