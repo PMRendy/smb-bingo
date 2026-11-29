@@ -1,7 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════════
 //  bingo-auto.js — 🎱 BINGO Auto Start + Auto Validate Winner · SMB Game Portal
-//  v1 · 2026-11-26 · load after holidays.js. No new backend: uses the same shared
+//  v1.1 · 2026-11-29 · load after holidays.js, before bingo-extras.js. No new backend: uses the same shared
 //  /state game (saveDB / loadDB) and Slack relay the BINGO page already uses.
+//  v1.1: the 🏢 Client Pod Night day (bingo-extras.js) gets its own start time + lobby.
 //
 //  ⏰ AUTO START (Admin → BINGO → ⚙️ Settings)
 //   • The lobby opens N min before the start time (RSVP, card buying, Ask/Give),
@@ -60,17 +61,32 @@ function mmss(ms){ ms = Math.max(0, ms); const s = Math.ceil(ms / 1000); return 
 const keyFor = ts => 'auto-' + new Date(ts).toISOString().slice(0, 16);
 function holidayAt(ts){ return typeof window.gpHolidayToday === 'function' ? window.gpHolidayToday(ts) : null; }
 
+// 🏢 Client Pod Night (bingo-extras.js): one shift day with its own start time + lobby.
+// Returns { on, dow, startTime, lobbyMin } or null. Works even when Auto Start is off.
+function podSched(){
+  try { const p = typeof window.bxPodSchedule === 'function' ? window.bxPodSchedule() : null; return p && p.on ? p : null; } catch(e){ return null; }
+}
+function isPodTs(ts){ const p = podSched(); return !!(p && etDow(ts) === p.dow); }
+function lobbyFor(c, ts){ return isPodTs(ts) ? podSched().lobbyMin : c.lobbyMin; }
+
 // Next scheduled start (or the one in progress, up to 30 min after start time)
 function nextStart(c, now){
   now = now || Date.now();
-  const p = phtParts(now);
+  const p = phtParts(now), pod = podSched();
+  const times = [...new Set([c.on ? c.startTime : null, pod ? pod.startTime : null].filter(Boolean))];
+  let best = null;
   for(let k = -1; k <= 10; k++){
-    const ts = phtAt(p.y, p.m, p.d + k, c.startTime);
-    if(ts + 30 * MIN < now) continue;
-    if(!c.days.includes(etDow(ts))) continue;                    // shift day = US date of that shift
-    if(c.skipHolidays && holidayAt(ts)) continue;
-    if(c.skipKey && c.skipKey === keyFor(ts)) continue;
-    return ts;
+    for(const t of times){
+      const ts = phtAt(p.y, p.m, p.d + k, t);
+      if(ts + 30 * MIN < now) continue;
+      const dow = etDow(ts);                                     // shift day = US date of that shift
+      const podDay = !!(pod && dow === pod.dow);
+      if(podDay ? t !== pod.startTime : (!c.on || t !== c.startTime || !c.days.includes(dow))) continue;
+      if(c.skipHolidays && holidayAt(ts)) continue;
+      if(c.skipKey && c.skipKey === keyFor(ts)) continue;
+      if(best === null || ts < best) best = ts;
+    }
+    if(best !== null) return best;
   }
   return null;
 }
@@ -108,9 +124,9 @@ async function tick(){
     // 1) Claim window over → announce
     if(live(g) && g.claimWin && now >= g.claimWin.end + waitFor(g.claimWin.host)) return await finalize(false);
     // 2) Auto start (lobby opens before the start time)
-    if(c.on){
+    if(c.on || podSched()){
       const ts = nextStart(c, now);
-      if(ts && now >= ts - c.lobbyMin * MIN && now < ts + 30 * MIN){
+      if(ts && now >= ts - lobbyFor(c, ts) * MIN && now < ts + 30 * MIN){
         const key = keyFor(ts);
         if(!(g && g.autoKey === key) && !live(g) && DB.autoBingoRan !== key) return await startAuto(ts, key, c);
       }
@@ -143,6 +159,7 @@ async function startAuto(ts, key, c){
       autoKey:key, auto:{ startAt, intervalMs:intervalFor(c, startAt), host:TAB, pace:c.pace, stopAt:shiftEndAfter(startAt) },
       claims:[], claimWin:null,
     };
+    if(!String(key).startsWith('now-') && isPodTs(ts)) DB.game.pod = true;   // 🏢 Client Pod Night
     await saveDBFull();
     await sleep(2000);
     await loadDB();
@@ -151,6 +168,7 @@ async function startAuto(ts, key, c){
       const every = Math.round(DB.game.auto.intervalMs / MIN * 10) / 10;
       let msg = buildStartMessage().replace(/⏰ Bawat .*? minuto, may bagong numero!/, `⏰ Auto-draw: bawat ${every} minuto, may bagong numero!`);
       msg += `\n\n🤖 *Auto Start:* unang bola at *${fmtT(startAt)} PHT*. Lobby open na — RSVP na!`;
+      if(DB.game.pod && typeof window.bxPodSlack === 'function'){ try { msg += '\n\n' + window.bxPodSlack(DB.game); } catch(e){} }
       postToSlack(msg);
     }
   } finally { busy = false; }
@@ -534,10 +552,10 @@ function renderPlayer(){
   } else { el.style.display = 'none'; el.innerHTML = ''; }
   // Next auto game on the portal BINGO tiles
   const c = cfg();
-  if(!live(g) && c.on){
+  if(!live(g) && (c.on || podSched())){
     const ts = nextStart(c);
     if(ts){
-      const txt = `🤖 Next game auto-starts ${fmtDT(ts)} PHT · lobby ${fmtT(ts - c.lobbyMin * MIN)}`;
+      const txt = `${isPodTs(ts) ? '🏢 Client Pod Night' : '🤖 Next game'} auto-starts ${fmtDT(ts)} PHT · lobby ${fmtT(ts - lobbyFor(c, ts) * MIN)}`;
       const bi = document.getElementById('gpBingoInfo'); if(bi) bi.textContent = txt;
       const sb = document.getElementById('gpStatBingoSub'); if(sb) sb.textContent = `Auto-start ${fmtT(ts)} PHT`;
       const tb = document.getElementById('gpTileBingo'); if(tb) tb.textContent = `Our main game • auto ${fmtT(ts)} PHT`;
@@ -561,5 +579,6 @@ setInterval(() => { const a = document.activeElement; if(!(a && a.closest && a.c
 setInterval(tick, 10000);
 setTimeout(tick, 5000);
 // Tabs that are just sitting (login screen etc.) still keep the game state fresh enough to act
-setInterval(() => { if(!busy && (DB.autoBingo && (DB.autoBingo.on || (DB.game && DB.game.claimWin)))) loadDB().catch(() => {}); }, 30000);
+setInterval(() => { if(!busy && ((DB.autoBingo && (DB.autoBingo.on || (DB.game && DB.game.claimWin))) || podSched())) loadDB().catch(() => {}); }, 30000);
+window.bauNextStart = () => { const c = cfg(), ts = nextStart(c); return ts ? { ts, lobbyAt: ts - lobbyFor(c, ts) * MIN, pod: isPodTs(ts) } : null; };
 })();
