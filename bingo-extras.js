@@ -51,7 +51,7 @@ const DEF = {
   react:{ on:true },
   pet:{ on:true },
   pod:{ on:true, dow:4, startTime:'00:00', lobbyMin:120, pot:150, minMembers:2,
-        names:['Beltline','G Squared','H2H','Bug Busters','SC/Healthcare'] },
+        names:['Beltline','G Squared','H2H + Bug Busters + SC'] },
 };
 const clone = o => JSON.parse(JSON.stringify(o));
 function cfg(){
