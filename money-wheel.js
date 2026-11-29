@@ -10,6 +10,8 @@
 //     Requirements (★ tier, care streak, games used, fee) are the Fusion Lab "wheel" settings.
 //   • Prizes: Bokya, ₱5–₱500, 🎁 Mystery chest (egg or game item), and the Golden Slice headline
 //     prize (admin-set amount, tiny chance, locked until its requirements are met).
+//   • Golden Slice jackpot grows: starts at `headline`, + growStep every 7 days from growStart, up to growCap.
+//     It resets to `headline` (growStart = win date) after someone wins it. Paid outside the monthly cap.
 //   • PHP wins are logged for payroll; admin marks them paid. Over the monthly cap → chest instead.
 //  Sign-in reuses the Fusion PIN session (same token as the Fusion Lab). Server decides everything;
 //  the wheel only animates to the result the server sends back.
@@ -56,6 +58,7 @@ const CHEST = [
 // pet tier are optional extras (0 / ★1 = off).
 const GOLD_GAMES = [['race', '🏁', 'Pet Race'], ['city', '🏙️', 'Bayani City'], ['park', '🌳', 'Bayani Park'], ['marathon', '🏃', 'World Marathon'], ['bingo', '🎱', 'BINGO']];
 const DEF = { on:false, beta:'', headline:1000, goldPct:0.0000001, goldBurnGoal:0, goldTier:1,
+  growOn:true, growStep:250, growCap:5000, growStart:'2026-12-01',
   goldGames:{ race:true, city:true, park:true, marathon:true, bingo:true },
   odds:{ p5:22, p10:16, p20:11, chest:9, p50:7, p100:3, p200:1, p300:0.5, p400:0.3, p500:0.2 },
   budget:1500, startDay:1, endDay:19, slackMin:100, slackSpin:true, slackGold:true,
@@ -75,7 +78,22 @@ function fmtPct(p){
   if(p >= 0.01) return (+p.toFixed(2)) + '%';
   return p.toFixed(12).replace(/0+$/, '') + '%';
 }
-const sliceLabel = (sl, s) => sl.k === 'gold' ? peso(s.headline) : sl.label;
+// Growing jackpot. The server sends { now, nextAt, maxAt } as `jackpot`; this is the same formula as a fallback/preview.
+const isoAdd = (iso, days) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+const todayPH = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+const fmtDay = iso => iso ? new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { month:'short', day:'numeric', timeZone:'UTC' }) : '';
+function jackpotCalc(s, today){
+  const base = Number(s.headline) || 0, step = Number(s.growStep) || 0, cap = Math.max(base, Number(s.growCap) || base);
+  if(!s.growOn || !step || !/^\d{4}-\d{2}-\d{2}$/.test(s.growStart || '')) return { now:base, nextAt:'', maxAt:'' };
+  const days = Math.floor((Date.parse(today + 'T12:00:00Z') - Date.parse(s.growStart + 'T12:00:00Z')) / 864e5);
+  const weeks = Math.max(0, Math.floor(days / 7)), now = Math.min(cap, base + step * weeks), steps = Math.ceil((cap - base) / step);
+  return { now, nextAt: now < cap ? isoAdd(s.growStart, Math.max(weeks + 1, days < 0 ? 0 : weeks + 1) * 7) : '', maxAt: isoAdd(s.growStart, steps * 7), started: days >= 0 };
+}
+function jackpotOf(s, useServer){
+  if(useServer && W.data && W.data.jackpot && Number(W.data.jackpot.now) > 0) return Object.assign(jackpotCalc(s, todayPH()), W.data.jackpot);
+  return jackpotCalc(s, todayPH());
+}
+const sliceLabel = (sl, s) => sl.k === 'gold' ? peso(jackpotOf(s, true).now) : sl.label;
 const monthName = ym => { if(!ym) return ''; const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString('en-US', { month:'long', timeZone:'UTC' }); };
 
 // ── API (same session token as the Fusion Lab) ─────────────────────────────
@@ -259,7 +277,7 @@ function badges(){
   const st = status(), m = W.data && W.data.me;
   const c = document.getElementById('gpCntMwheel'); if(c) c.textContent = st !== 'live' ? 'Soon' : m && m.spunThisMonth ? '✓' : (W.data.window && W.data.window.open ? 'Open' : '');
   const t = document.getElementById('gpTileMwheel');
-  if(t) t.textContent = st !== 'live' ? 'Coming soon' : m && m.spunThisMonth ? 'Spun this month' : `Win up to ${peso(cfg().headline)}`;
+  if(t) t.textContent = st !== 'live' ? 'Coming soon' : m && m.spunThisMonth ? 'Spun this month' : `Win up to ${peso(jackpotOf(cfg(), true).now)}`;
 }
 const viewOn = () => typeof _gpView !== 'undefined' && _gpView === 'mwheel';
 
@@ -276,7 +294,7 @@ function headHtml(){
   const s = cfg(), c = fzc();
   return `<div class="gp-card"><div class="mw-head"><div><span class="mw-tag">💰 Monthly</span><h2>Sir Rendy's Money Wheel</h2>
     <p>Sacrifice your fused pet for one spin. Real pesos go to your next payroll.</p></div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="mw-pill gold">Up to ${peso(s.headline)}</span><span class="mw-pill red">Fused pet is used up</span><span class="mw-pill">🪙 ${c.wheelFee} fee</span></div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="mw-pill gold">Up to ${peso(jackpotOf(s, true).now)}</span><span class="mw-pill red">Fused pet is used up</span><span class="mw-pill">🪙 ${c.wheelFee} fee</span></div></div>
     ${W.msg ? `<div class="mw-msg" style="color:${W.ok ? 'var(--success,#5BD88A)' : 'var(--danger,#ff8f8f)'}">${esc(W.msg)}</div>` : ''}</div>`;
 }
 function bodyHtml(){
@@ -291,8 +309,10 @@ function bodyHtml(){
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-danger btn-sm" style="background:var(--danger,#e5484d);color:#fff" onclick="mwSpin()">Yes, sacrifice &amp; spin</button><button class="btn btn-outline btn-sm" onclick="mwConfirm(false)">Keep my pet</button></div></div>`;
   else action = `<button class="mw-spin" ${allOk && !W.busy ? '' : 'disabled'} onclick="mwConfirm(true)">🔥 ${f && f.status === 'fused' ? `Sacrifice ${esc(f.name)} &amp; Spin` : 'Sacrifice &amp; Spin'}</button>`;
   const res = W.result ? resultHtml(W.result) : `<span class="mw-sub">${esc(windowTxt(d))}</span>`;
+  const jp = jackpotOf(s, true);
   const lock = `<div class="mw-lock"><div class="ic">${g.live ? '✨' : '🔒'}</div><div style="flex:1;min-width:0">
-      <b style="color:var(--white)">${peso(s.headline)} Golden Slice</b> <span class="mw-pill ${g.live ? 'green' : 'gold'}">${g.live ? 'LIVE for you' : 'LOCKED'}</span>
+      <b style="color:var(--white)">${peso(jp.now)} Golden Slice</b> <span class="mw-pill ${g.live ? 'green' : 'gold'}">${g.live ? 'LIVE for you' : 'LOCKED'}</span>
+      ${s.growOn && jp.nextAt ? `<div class="mw-sub" style="color:var(--gold)">📈 Grows +${peso(s.growStep)} every week · next on ${esc(fmtDay(jp.nextAt))} · up to ${peso(s.growCap)}</div>` : s.growOn && jp.now >= s.growCap ? `<div class="mw-sub" style="color:var(--gold)">🔥 At its max of ${peso(s.growCap)}</div>` : ''}
       <div class="mw-sub">The rarest slice on the wheel. It only becomes winnable once every box below is ticked.</div>
       <ul class="mw-req tight" style="margin-top:4px">${g.rows.map(([ok, t, mt]) => `<li><span class="st ${ok ? 'ok' : ''}">${ok ? '✓' : '!'}</span>${esc(t)}<span class="mt">${esc(mt)}</span></li>`).join('')}</ul>
       <div class="mw-meter"><i style="width:${g.rows.length ? g.rows.filter(r => r[0]).length / g.rows.length * 100 : 100}%"></i></div></div></div>`;
@@ -329,7 +349,7 @@ function resultHtml(r){
 function soonHtml(){
   const s = cfg();
   return `<div class="gp-card"><div class="mw-head"><div><span class="mw-tag">● Coming soon</span><h2>💰 Sir Rendy's Money Wheel</h2>
-    <p>Once a month, sacrifice your fused pet for one spin at real pesos: Bokya to ${peso(500)}, plus the locked ${peso(s.headline)} Golden Slice.</p></div></div>
+    <p>Once a month, sacrifice your fused pet for one spin at real pesos: Bokya to ${peso(500)}, plus the locked ${peso(jackpotOf(s, true).now)} Golden Slice that grows every week.</p></div></div>
     <div class="mw-wheel" style="margin:16px auto 0;max-width:340px"><div class="mw-ptr" aria-hidden="true"></div><canvas id="mwCanvas" width="860" height="860" aria-label="Money wheel preview"></canvas><div class="mw-hub">SIR<br>RENDY</div></div>
     <div class="mw-sub" style="text-align:center;margin-top:10px">Start now: raise a fused pet in the 🧪 Fusion Lab to ★3.</div></div>`;
 }
@@ -416,14 +436,19 @@ function maRender(){
     <div style="font-size:12.5px;margin-top:8px">Expected cash per spin: <b>₱${ev.toFixed(2)}</b> (Golden Slice not counted). 10 spins ≈ <b>₱${Math.round(ev * 10).toLocaleString()}</b> a month.</div>
     ${over ? '<div style="color:var(--danger);font-size:12.5px;font-weight:600;margin-top:6px">Chances add up to more than 100%. Lower one of them.</div>' : ''}</div>`;
   h += `<div class="panel"><div class="panel-title">✨ Golden Slice</div>
-    <div class="pra-form">${num('headline', 'Headline prize', '₱ shown on the wheel', 500)}${num('goldPct', 'Chance once unlocked', '% (0.0000001 = 1 in a billion)', 0.0000001)}
+    <div class="pra-form">${num('headline', 'Starting prize', '₱ · also what it resets to after a win', 250)}${num('goldPct', 'Chance once unlocked', '% (0.0000001 = 1 in a billion)', 0.0000001)}
+      <div class="pra-f"><label>Weekly growth<small>On = grows every 7 days</small></label><select onchange="mwaSet('growOn',this.value==='true')"><option value="true" ${s.growOn ? 'selected' : ''}>On</option><option value="false" ${!s.growOn ? 'selected' : ''}>Off</option></select></div>
+      ${num('growStep', 'Grows by', '₱ per week', 50)}${num('growCap', 'Maximum', '₱ cap', 500)}
+      <div class="pra-f"><label>Growth counted from<small>date · resets on a win</small></label><input type="date" value="${esc(s.growStart || '')}" onchange="mwaSet('growStart',this.value,1);maRender()"></div>
       ${num('goldBurnGoal', 'Team burn goal (optional)', '🪙 burned by everyone this month · 0 = off', 1000)}${num('goldTier', 'Sacrificed pet tier (optional)', '★ needed · 1 = off', 1, 1)}</div>
     <div class="pra-sec">Unlock: the player joined these games this month</div>
     <div class="mw-chips">${GOLD_GAMES.map(([k, ic, n]) => `<label class="mw-chip"><input type="checkbox" ${s.goldGames[k] ? 'checked' : ''} onchange="mwaGoldGame('${k}',this.checked)">${ic} ${n}</label>`).join('')}</div>
     ${Number(s.goldBurnGoal) > 0 ? `<div style="font-size:12.5px;margin-top:8px">Team burn this month: <b>🪙 ${burn.toLocaleString()}</b> / ${Number(s.goldBurnGoal).toLocaleString()}${burn >= s.goldBurnGoal ? ' <span class="mw-pill green">team goal reached</span>' : ''}</div>` : ''}
-    ${Number(s.headline) > Number(s.budget) ? `<div style="color:var(--danger);font-size:12.5px;font-weight:600;margin-top:6px">The headline prize is bigger than the monthly cash cap (${peso(s.budget)}). A Golden Slice win would be turned into a chest unless you raise the cap.</div>` : ''}</div>`;
+    ${(() => { const jp = (j.jackpot && Number(j.jackpot.now) > 0 && MA.ok) ? Object.assign(jackpotCalc(s, todayPH()), j.jackpot) : jackpotCalc(s, todayPH());
+      return `<div style="font-size:12.5px;margin-top:10px">Jackpot now: <b style="color:var(--gold)">${peso(jp.now)}</b>${s.growOn ? (jp.nextAt ? ` · next +${peso(s.growStep)} on <b>${esc(fmtDay(jp.nextAt))}</b> · reaches ${peso(s.growCap)} on <b>${esc(fmtDay(jp.maxAt))}</b>` : ' · at its max') : ' · growth off'}</div>`; })()}
+    <div style="font-size:12px;color:var(--muted);margin-top:4px">The Golden Slice is paid outside the monthly cash cap. After someone wins it, it goes back to the starting prize and starts growing again.</div></div>`;
   h += `<div class="panel"><div class="panel-title">📅 Monthly rules</div>
-    <div class="pra-form">${num('budget', 'Monthly cash cap', '₱ · over the cap, cash slices pay a chest', 100)}${num('startDay', 'Window opens', 'day of month', 1, 1)}${num('endDay', 'Window closes', 'day of month', 1, 1)}</div>
+    <div class="pra-form">${num('budget', 'Monthly cash cap', '₱ · ₱5–₱500 slices only; over it they pay a chest', 100)}${num('startDay', 'Window opens', 'day of month', 1, 1)}${num('endDay', 'Window closes', 'day of month', 1, 1)}</div>
     <div style="font-size:12px;color:var(--muted);margin-top:8px">Weekends and holidays inside the window are skipped automatically. One spin per player per month.</div>
     <div class="pra-sec">Spin requirements (shared with the Fusion Lab)</div>
     <div style="font-size:12.5px">Fee <b>${fz.wheelFee} 🪙</b> · fused pet <b>★${fz.wheelTier}</b> · <b>${fz.wheelStreak}</b>-shift care streak · abilities used in <b>${fz.wheelGames}</b> games
