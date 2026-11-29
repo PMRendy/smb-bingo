@@ -11,7 +11,7 @@
 //   • No passive drop: feed (3 🪙) to earn 5 + tier + streak + games played, capped at 25/day.
 //   • Star tiers ★2 100 / ★3 200, re-roll 50, Pet Race coach.
 //   • Retire: sell (25/40/60 by tier) · trade + 50 🪙 for 5 Blackout Cards (once) ·
-//     Ganzo's Pin Wheel (locked until that feature ships; requirements shown).
+//     Sir Rendy's Money Wheel (money-wheel.js; requirements shown here, spin happens in its tab).
 //  Catalysts are vouchers (kinds cat_bone / cat_scale / cat_medal / cat_permit), so the Park
 //  loot table, the Raid chest table and admin 🎁 Give voucher can hand them out today.
 //  BINGO abilities run through bingo-extras.js power-ups (free use). Server decides everything.
@@ -360,7 +360,7 @@ function fusedHtml(f){
       <div class="fz-card">${fuseImg(f.a, f.b, 'big glow')}<h3>${esc(f.name)}</h3><div class="fz-sub">from ${esc((f.parents || []).map(p => p.name).join(' + '))}</div>
         <div class="fz-stars" style="margin-top:6px">${stars(f.tier)}</div>
         <button class="btn btn-gold btn-sm" style="margin-top:10px" ${!next || F.busy || bal() < next ? 'disabled' : ''} onclick="fzTier()">${next ? `⬆ Upgrade to ★${f.tier + 1} — ${next} 🪙` : 'Max tier'}</button>
-        <div class="fz-sub" style="margin-top:6px">${f.tier === 1 ? `★2 adds +${c.tierBonus2} to the daily drop` : f.tier === 2 ? `★3 adds +${c.tierBonus3} and counts for the Pin Wheel` : `+${c.tierBonus3} daily drop bonus`}</div></div>
+        <div class="fz-sub" style="margin-top:6px">${f.tier === 1 ? `★2 adds +${c.tierBonus2} to the daily drop` : f.tier === 2 ? `★3 adds +${c.tierBonus3} and counts for the Money Wheel` : `+${c.tierBonus3} daily drop bonus`}</div></div>
       <div><div class="fz-row" style="justify-content:space-between"><b style="color:var(--white)">Abilities <span class="fz-sub" style="font-weight:400">· once per game</span></b>
           <button class="btn btn-outline btn-sm" ${F.busy || bal() < c.rerollCost ? 'disabled' : ''} onclick="fzReroll()">🎲 Re-roll both — ${c.rerollCost} 🪙</button></div>
         <div class="fz-abil" style="margin-top:10px">${ab}</div>
@@ -383,9 +383,9 @@ function fusedHtml(f){
         <div class="fz-exit"><h4>🎟️ Blackout Card Trade</h4><div class="fz-sub">Pet + ${c.tradeFee} 🪙 → <b>${c.tradeCards} Blackout Card vouchers</b> (free BINGO cards for Blackout games).</div>
           <div class="pr">${F.data.me.tradedOnce ? 'Already used' : 'One time only'}</div>
           <button class="btn btn-outline btn-sm" style="margin-top:auto" ${F.data.me.tradedOnce || F.busy || bal() < c.tradeFee ? 'disabled' : ''} onclick="fzTrade()">Trade for ${c.tradeCards} cards</button></div>
-        <div class="fz-exit locked"><h4>🎡 Ganzo's Pin Wheel <span class="fz-pill gold">Monthly</span></h4><div class="fz-sub">Spin for real cash. The pet is used up. Fee ${c.wheelFee} 🪙.</div>
+        <div class="fz-exit ${wq.every(x => x[0]) ? '' : 'locked'}"><h4>💰 Sir Rendy's Money Wheel <span class="fz-pill gold">Monthly</span></h4><div class="fz-sub">Spin for real cash. The pet is used up. Fee ${c.wheelFee} 🪙.</div>
           ${wq.map(([ok, t]) => `<div class="fz-req ${ok ? 'ok' : ''}">${ok ? '✅' : '⬜'} ${t}</div>`).join('')}
-          <button class="btn btn-gold btn-sm" style="margin-top:auto" disabled>🔒 Opens soon</button></div></div></div>`;
+          <button class="btn btn-gold btn-sm" style="margin-top:auto" onclick="gpGo('mwheel')">${wq.every(x => x[0]) ? '💰 Go to the Money Wheel' : 'See the Money Wheel'}</button></div></div></div>`;
 }
 
 // ── player actions ─────────────────────────────────────────────────────────
@@ -431,7 +431,9 @@ if(typeof renderBingoPetsPanel === 'function'){
 }
 
 // ── API for other modules (bingo-extras power-ups, slot count) ─────────────
+window.FUSION_IMG = fuseImg;
 window.FUSION = {
+  reload(){ return load(true); },
   slotsUsed(){ return myFusion() ? 2 : 0; },
   live(){ samePlayer(); return status() === 'live'; },
   hasFree(pup, g){
@@ -492,9 +494,9 @@ const NUMS = [
     ['streakAt', 'Streak needed', 'shifts'], ['streakBonus', 'Streak bonus', '🪙']]],
   ['Star tiers', [['tier2', '★2 cost', '🪙'], ['tier3', '★3 cost', '🪙'], ['tierBonus2', '★2 drop bonus', '🪙'], ['tierBonus3', '★3 drop bonus', '🪙']]],
   ['Retire', [['sell1', 'Sell ★1', '🪙 back'], ['sell2', 'Sell ★2', '🪙 back'], ['sell3', 'Sell ★3', '🪙 back'], ['tradeFee', 'Blackout trade fee', '🪙'], ['tradeCards', 'Blackout cards', 'vouchers']]],
-  ["Ganzo's Pin Wheel (requirements shown to players)", [['wheelFee', 'Spin fee', '🪙'], ['wheelTier', 'Min tier', '★'], ['wheelStreak', 'Min streak', 'shifts'], ['wheelGames', 'Games used in', 'different games']]],
+  ["Sir Rendy's Money Wheel (spin requirements; prizes are in Admin → 💰 Money Wheel)", [['wheelFee', 'Spin fee', '🪙'], ['wheelTier', 'Min tier', '★'], ['wheelStreak', 'Min streak', 'shifts'], ['wheelGames', 'Games used in', 'different games']]],
 ];
-const BURN = [['fuse', '🧪 Fusions'], ['reroll', '🎲 Re-rolls'], ['feed', '🍖 Feeding fees'], ['tier', '⬆ Tier upgrades'], ['trade', '🎟️ Blackout trades'], ['wheel', '🎡 Pin Wheel fees']];
+const BURN = [['fuse', '🧪 Fusions'], ['reroll', '🎲 Re-rolls'], ['feed', '🍖 Feeding fees'], ['tier', '⬆ Tier upgrades'], ['trade', '🎟️ Blackout trades'], ['wheel', '💰 Money Wheel fees']];
 function faRender(){
   const root = document.getElementById('fzaRoot'); if(!root || !FA.data) return;
   const j = FA.data, s = Object.assign({}, DEF, j.settings || {}), ab = Object.assign({}, DEF.abil, s.abil || {}), B = j.burn || {};
