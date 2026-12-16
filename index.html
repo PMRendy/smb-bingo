@@ -3142,8 +3142,12 @@ let _endingGame = false;
 async function adminEndGame(winnersInput){
   // Guard against double-firing (double-click, or a second admin tab/device racing
   // to end the same game) which used to post the win announcement to Slack twice.
-  if(!DB.game || DB.game.ended || _endingGame) return;
-  _endingGame = true;
+  // The lock holds the id of the game being ended (not just true), so a tab that
+  // ended yesterday's game can still end today's. It used to stay true forever in
+  // any tab that didn't start the next game, so "Approve now" and auto-announce
+  // silently did nothing from that tab.
+  if(!DB.game || DB.game.ended || (_endingGame && _endingGame === DB.game.id)) return;
+  _endingGame = DB.game.id;
   // Accept either the new array form or a legacy single-string claimant.
   const winners = Array.isArray(winnersInput) ? winnersInput.filter(Boolean) : [winnersInput||'Isang Bayani'];
   const claimant = winners.join(' & ');
@@ -3197,12 +3201,20 @@ async function payoutTokenPrize(winners){
     adminLog(`⚠️ Token pot of ${pot} is too small to split across ${winners.length} winner(s) — award manually instead.`,'err');
     return;
   }
-  const results=[];
+  const g = DB.game;
+  if(g && g.tokenPayout && g.tokenPayout.gid === g.id) return; // already paid for this game
+  // Auto-validated winners carry their player id — use it, so a renamed player or
+  // a claim recorded as "Bayani" still gets paid. Fall back to the roster name.
+  const byName = {};
+  ((g && g.autoValidated && g.autoValidated.winners) || []).forEach(w => { if(w && w.pid) byName[w.name] = w.pid; });
+  const results=[], record=[];
   for(let i=0;i<winners.length;i++){
     const name = winners[i];
-    const player = DB.players.find(p=>p.name===name);
+    const player = DB.players.find(p=>p.id===byName[name]) || DB.players.find(p=>p.name===name)
+      || DB.players.find(p=>String(p.name||'').trim().toLowerCase()===String(name||'').trim().toLowerCase());
     if(!player){
       results.push(`${name}: skipped (not a roster player — award manually)`);
+      record.push({ name, amount:0, status:'skipped' });
       continue;
     }
     const amount = share + (i===0 ? remainder : 0);
@@ -3210,17 +3222,49 @@ async function payoutTokenPrize(winners){
       const r = await fetch(`${BACKEND_URL}/give-tokens`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fromPlayerId: ADMIN_AWARD_FROM_ID, toPlayerId: player.id, amount }),
+        body: JSON.stringify({ fromPlayerId: ADMIN_AWARD_FROM_ID, toPlayerId: player.id, amount, reason: 'bingo_win' }),
       });
-      const j = await r.json();
-      if(!r.ok || !j.ok){ results.push(`${name}: FAILED (${j.error||'unknown error'})`); continue; }
+      let j={}; try { j = await r.json(); } catch(e){}
+      if(!r.ok || !j.ok){ results.push(`${name}: FAILED (${j.error||'unknown error'})`); record.push({ name, pid:player.id, amount, status:'failed' }); continue; }
       results.push(`${name}: +${amount} 🪙`);
+      record.push({ name, pid:player.id, amount, status:'paid' });
     } catch(e){
       results.push(`${name}: FAILED (network error)`);
+      record.push({ name, pid:player.id, amount, status:'failed' });
     }
   }
-  adminLog(`🎁 Token prize pot (${pot}) split: ${results.join(', ')}`, 'ok');
+  // 🐞 FIX (missing BINGO win tokens): /give-tokens writes the new balance into the
+  // same stored state that saveDB()/saveDBFull() send back. This tab still held the
+  // balances from BEFORE the payout, and bingo-extras' end-of-game settlement saves
+  // state right after this — which wrote the old balances back and erased the
+  // winner's tokens (side prizes survived because they're paid after those saves).
+  // Wait a beat, then pull the fresh balances + log before anything else saves.
+  await syncTokensFromServer();
+  try {
+    if(DB.game && DB.game.id === (g && g.id)){
+      DB.game.tokenPayout = { gid:DB.game.id, pot, at:Date.now(), results:record };
+      const h = (DB.gameHistory||[]).find(x => x.id === DB.game.id);
+      if(h) h.tokenPayout = record;
+      await saveDB();
+    }
+  } catch(e){}
+  const failed = record.some(x => x.status !== 'paid');
+  adminLog(`🎁 Token prize pot (${pot}) split: ${results.join(', ')}`, failed ? 'err' : 'ok');
   postToSlack(`🎁 Token prize pot of ${pot} split among tonight's winners: ${results.join(', ')}`);
+}
+
+// Copies the server's current token balances + token log into memory so the next
+// save from this tab can't roll back a /give-tokens transfer that just happened.
+// Reads /state directly (not loadDB) so a clock-skew "stale" check can't skip it.
+async function syncTokensFromServer(waitMs = 1500){
+  await new Promise(r => setTimeout(r, waitMs));
+  try {
+    const r = await fetch(`${BACKEND_URL}/state`);
+    if(!r.ok) return;
+    const s = await r.json();
+    if(s && s.tokens && typeof s.tokens === 'object') DB.tokens = s.tokens;
+    if(s && Array.isArray(s.tokenLog)) DB.tokenLog = s.tokenLog;
+  } catch(e){}
 }
 
 // The old backend's /state endpoint is a plain full-replace with no version

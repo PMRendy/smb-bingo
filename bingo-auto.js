@@ -345,7 +345,7 @@ async function finalize(force){
       return;
     }
     const names = [...new Set(valid.map(cl => cl.name))];
-    g.autoValidated = { at:Date.now(), winners:valid.map(cl => ({ name:cl.name, card:cl.card })) };
+    g.autoValidated = { at:Date.now(), winners:valid.map(cl => ({ name:cl.name, card:cl.card, pid:cl.pid })) };
     g.claimWin = null;
     await adminEndGame(names);
     if(names.length > 1){

@@ -124,6 +124,8 @@ async function payMany(list){ // [{pid, amount, why}] → names that got paid
     const g = DB.game;
     if(g){ const f = sys(g, 'f'); bad.forEach(b => { f[`${b.why}:${b.pid}`] = `${b.amount}`; }); }
   }
+  // Refresh balances so this tab's next save can't write pre-payout balances back
+  if(ok.length && typeof syncTokensFromServer === 'function'){ try { await syncTokensFromServer(); } catch(e){} }
   return ok;
 }
 
