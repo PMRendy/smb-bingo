@@ -5,6 +5,8 @@
 //  v1.1: the 🏢 Client Pod Night day (bingo-extras.js) gets its own start time + lobby.
 //  v1.2: 🏆 Blackout Friday — the only PHP-prize game (always Blackout, own time/lobby/pacing,
 //        every Friday or every 2 weeks). All other auto games pay SMB Tokens only.
+//  v1.3: full BINGO ON/OFF switch (Admin → ⚙️ GAME SETTINGS). OFF = players see "closed", and no auto
+//        or manual game can start. Saved as DB.autoBingo.closed; schedules stay as they were.
 //
 //  ⏰ AUTO START (Admin → BINGO → ⚙️ Settings)
 //   • The lobby opens N min before the start time (RSVP, card buying, Ask/Give),
@@ -53,6 +55,7 @@ function cfg(){
   c.fri = Object.assign({}, DEFAULTS.fri, (DB.autoBingo && DB.autoBingo.fri) || {});
   return c;
 }
+const isClosed = () => !!(DB.autoBingo && DB.autoBingo.closed);
 const isAdminTab = () => typeof _adminPinSession !== 'undefined' && !!_adminPinSession;
 
 // ── Time helpers (PHT is UTC+8, no DST) ─────────────────────────────────────
@@ -143,7 +146,7 @@ async function tick(){
     // 1) Claim window over → announce
     if(live(g) && g.claimWin && now >= g.claimWin.end + waitFor(g.claimWin.host)) return await finalize(false);
     // 2) Auto start (lobby opens before the start time)
-    if(c.on || podSched() || c.fri.on){
+    if(!isClosed() && (c.on || podSched() || c.fri.on)){
       const ts = nextStart(c, now);
       if(ts && now >= ts - lobbyFor(c, ts) * MIN && now < ts + 30 * MIN){
         const key = keyFor(ts);
@@ -163,6 +166,7 @@ async function startAuto(ts, key, c){
   busy = true;
   try {
     await loadDB();
+    if(isClosed()) return;
     if((DB.game && DB.game.autoKey === key) || live(DB.game) || DB.autoBingoRan === key) return;
     if(!(DB.players || []).some(p => p.active !== false)) return;
     try { _endingGame = false; _lastLoggedClaimAt = null; } catch(e){}
@@ -410,7 +414,8 @@ css.textContent = `
 .bau-timer small{display:block;font-size:11px;color:var(--muted);font-weight:500}
 .bau-banner{border-radius:14px;padding:14px 16px;text-align:center;margin:12px 0;background:linear-gradient(135deg,rgba(124,92,255,.22),rgba(63,191,174,.12));border:1px solid rgba(124,92,255,.55)}
 .bau-banner .big{font-size:26px;font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums;margin:2px 0}
-.bau-banner small{color:var(--muted);font-size:12px;display:block}`;
+.bau-banner small{color:var(--muted);font-size:12px;display:block}
+#gpv-bingo.bau-shut>:not(#bauShut){display:none!important}`;
 document.head.appendChild(css);
 
 // ── Admin settings panel (BINGO → ⚙️ Settings) ─────────────────────────────
@@ -526,9 +531,10 @@ window.bauDay = i => { bauSet(); draft.days = draft.days.includes(i) ? draft.day
 window.bauFriWeeks = w => { bauSet(); draft.fri.weeks = w; renderSettings(); };
 window.bauPace = p => { bauSet(); draft.pace = p; renderSettings(); };
 window.bauWin = m => { bauSet(); draft.v.windowMin = m; renderSettings(); };
-async function persist(next, okMsg){
+async function persist(next, okMsg, closing){
   saving = true; renderSettings();
   next.updatedAt = Date.now();
+  if(!closing) next.closed = isClosed();                         // only bauSetClosed changes the ON/OFF switch
   let ok = false;
   for(let i = 0; i < 3 && !ok; i++){
     DB.autoBingo = JSON.parse(JSON.stringify(next));
@@ -541,9 +547,33 @@ async function persist(next, okMsg){
   renderSettings();
 }
 window.bauSave = () => { bauSet(); return persist(draft, '✅ Saved. Every open portal tab picks this up within a minute.'); };
+// ── Full BINGO ON/OFF (Admin → ⚙️ GAME SETTINGS) ───────────────────────────
+const CLOSED_MSG = 'BINGO is turned OFF. Turn it ON in Game Settings first.';
+// Reads the switch straight from the server, so a failed save can never look saved
+window.bauReadClosed = async () => {
+  const r = await fetch(`${BACKEND_URL}/state`, { cache:'no-store' }); if(!r.ok) throw new Error('Could not reach the BINGO server.');
+  const j = await r.json(); if(!j || !Array.isArray(j.players)) throw new Error('Could not read BINGO.');
+  return !!(j.autoBingo && j.autoBingo.closed);
+};
+window.bauSetClosed = async closed => {
+  if(!isAdminTab()) return { ok:false, error:'Please log in to admin again.' };
+  if(busy || saving) return { ok:false, error:'BINGO is busy. Try again in a few seconds.' };
+  await window.bauReadClosed();                                   // stop here if the server can't be reached
+  await loadDB();
+  if(closed && live(DB.game)) return { ok:false, error:'A game or lobby is open. End it in BINGO Game first, then turn BINGO off.' };
+  const next = JSON.parse(JSON.stringify(cfg())); next.closed = !!closed;
+  await persist(next, closed ? 'BINGO is OFF.' : 'BINGO is ON.', true);
+  renderPlayer(); renderQueue();
+  return (await window.bauReadClosed()) === !!closed ? { ok:true } : { ok:false, error:'Another tab overwrote it. Try again.' };
+};
+if(typeof window.adminStartGame === 'function'){
+  const _asg = window.adminStartGame;
+  window.adminStartGame = async function(){ await loadDB(); if(isClosed()){ alert(CLOSED_MSG); return; } return _asg.apply(this, arguments); };
+}
 window.bauSkip = () => { bauSet(); const ts = nextStart(draft); if(!ts) return; draft.skipKey = keyFor(ts); return persist(draft, `⏭️ ${fmtDT(ts)} game skipped.`); };
 window.bauUnskip = () => { bauSet(); draft.skipKey = null; return persist(draft, 'Skip removed.'); };
 window.bauStartNow = async () => {
+  if(isClosed()){ alert(CLOSED_MSG); return; }
   if(live(DB.game)){ alert('May game pa na tumatakbo — tapusin muna.'); return; }
   bauSet(); const c = JSON.parse(JSON.stringify(draft));
   const ts = Date.now() + c.lobbyMin * MIN;
@@ -568,7 +598,7 @@ function renderQueue(){
   if(!el){ el = document.createElement('div'); el.id = 'bauQueue'; const sub = tab.querySelector('.sub-row'); if(sub) sub.after(el); else tab.prepend(el); }
   const g = DB.game, c = cfg();
   const autoChip = live(g) && g.auto ? `<div class="bau-status" style="margin:0 0 12px">🤖 <b>Auto game</b> · ${g.drawnNumbers.length ? `next ball ~${fmtT(g.lastDrawAt + g.auto.intervalMs)}` : `first ball at ${fmtT(g.auto.startAt)}`} PHT · every ${Math.round(g.auto.intervalMs / MIN * 10) / 10} min${g.auto.stopped ? ' · <b>stopped at shift end</b>' : ''}</div>` : '';
-  if(!live(g) || !g.claimWin){ el.innerHTML = autoChip; return; }
+  if(!live(g) || !g.claimWin){ el.innerHTML = autoChip + (isClosed() ? `<div class="bau-status off" style="margin:0 0 12px">🔴 <b>BINGO is OFF.</b> Players see "closed" and no game can start. <a href="#" style="color:var(--gold)" onclick="switchAdminTab('gsettings');return false">Open Game Settings</a></div>` : ''); return; }
   const list = claimants(g), left = g.claimWin.end - Date.now();
   el.innerHTML = autoChip + `<div class="panel" style="border-color:rgba(245,200,66,.45)">
     <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">🔎 BINGO claim window <span style="font-size:12px;color:var(--muted);font-weight:400">${esc(g.pattern.name)} · ball ${g.drawnNumbers.length} of 75</span></div>
@@ -581,7 +611,18 @@ function renderQueue(){
 }
 
 // ── Player screens ──────────────────────────────────────────────────────────
+function renderClosed(){
+  const v = document.getElementById('gpv-bingo'); if(!v) return false;
+  const shut = isClosed() && !live(DB.game); v.classList.toggle('bau-shut', shut);
+  let card = document.getElementById('bauShut');
+  if(shut && !card){ card = document.createElement('div'); card.id = 'bauShut'; card.className = 'gp-card'; card.innerHTML = '<div class="empty-state" style="padding:32px">⏸️ BINGO is closed right now. Balik later!</div>'; v.prepend(card); }
+  if(!shut && card) card.remove();
+  if(shut) [['gpBingoInfo', 'BINGO is closed right now. Balik later!'], ['gpStatBingo', 'Closed'], ['gpStatBingoSub', 'Balik later!'], ['gpBingoPill', 'Closed'], ['gpTileBingo', 'Closed right now']]
+    .forEach(([id, t]) => { const e = document.getElementById(id); if(e && e.textContent !== t) e.textContent = t; });
+  return shut;
+}
 function renderPlayer(){
+  const shut = renderClosed();
   const btn = document.getElementById('playerBingoBtn'); if(!btn) return;
   let el = document.getElementById('bauBanner');
   if(!el){ el = document.createElement('div'); el.id = 'bauBanner'; btn.before(el); }
@@ -600,7 +641,7 @@ function renderPlayer(){
   } else { el.style.display = 'none'; el.innerHTML = ''; }
   // Next auto game on the portal BINGO tiles
   const c = cfg();
-  if(!live(g) && (c.on || podSched() || c.fri.on)){
+  if(!shut && !live(g) && (c.on || podSched() || c.fri.on)){
     const ts = nextStart(c);
     if(ts){
       const sp = specialFor(c, ts);
@@ -629,5 +670,5 @@ setInterval(tick, 10000);
 setTimeout(tick, 5000);
 // Tabs that are just sitting (login screen etc.) still keep the game state fresh enough to act
 setInterval(() => { if(!busy && ((DB.autoBingo && (DB.autoBingo.on || (DB.game && DB.game.claimWin))) || podSched() || cfg().fri.on)) loadDB().catch(() => {}); }, 30000);
-window.bauNextStart = () => { const c = cfg(), ts = nextStart(c); const sp = ts && specialFor(c, ts); return ts ? { ts, lobbyAt: ts - lobbyFor(c, ts) * MIN, pod: !!(sp && sp.kind === 'pod'), friday: !!(sp && sp.kind === 'fri') } : null; };
+window.bauNextStart = () => { if(isClosed()) return null; const c = cfg(), ts = nextStart(c); const sp = ts && specialFor(c, ts); return ts ? { ts, lobbyAt: ts - lobbyFor(c, ts) * MIN, pod: !!(sp && sp.kind === 'pod'), friday: !!(sp && sp.kind === 'fri') } : null; };
 })();

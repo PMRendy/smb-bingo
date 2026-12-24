@@ -974,9 +974,8 @@ document.addEventListener('DOMContentLoaded',function(){smbSetTheme(document.doc
     </div>
 
     <div class="tab-bar">
-      <div class="adm-grp">BINGO</div>
       <button class="tab-btn" data-tab="game" onclick="switchAdminTab('game')">🎱 BINGO Game</button>
-      <div class="adm-grp">Games</div>
+      <div class="adm-grp">Mini Games</div>
       <button class="tab-btn" data-tab="petrace" onclick="switchAdminTab('petrace')">🏁 Pet Race <span class="adm-chip">NEW</span></button>
       <button class="tab-btn" data-tab="spin" onclick="switchAdminTab('spin')">🎡 Spin the Wheel</button>
       <button class="tab-btn" data-tab="highlow" onclick="switchAdminTab('highlow')">📈 Higher or Lower</button>
@@ -9164,6 +9163,7 @@ async function bsaAct(kind, id, prize){
 <script src="fusion-lab.js"></script>
 <script src="money-wheel.js"></script>
 <script src="bayani-ville.js"></script>
+<script src="game-settings.js"></script>
 <button class="fs-toggle" id="fsToggle" onclick="toggleFullScreen()" title="Fill the whole screen (Esc to exit)">⛶ Full screen</button>
 <script>
 function toggleFullScreen(){const el=document.documentElement;if(!document.fullscreenElement){const r=el.requestFullscreen||el.webkitRequestFullscreen;if(r){const p=r.call(el);if(p&&p.catch)p.catch(()=>{});}}else{(document.exitFullscreen||document.webkitExitFullscreen).call(document);}}
