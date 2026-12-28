@@ -42,7 +42,7 @@ function take(j){
   if(j.ok && j.status){ V.off = false; V.st = j.status; V.d = j; V.start = j.start; if(j.me && V.stake === null) V.stake = j.me.stake; return; }
   if(j.error === 'offline' && !V.d){ V.off = true; V.st = 'soon'; }
 }
-async function load(){ const m = me(); if(!m || V.busy) return; if(V.pid !== m.id){ V.pid = m.id; V.d = null; V.st = ''; V.lot = null; V.stake = null; V.photos = {}; } take(await call('state')); badge(); if(open()) render(); }
+async function load(){ const m = me(); if(!m || V.busy) return; if(V.pid !== m.id){ V.pid = m.id; V.d = null; V.st = ''; V.lot = null; V.stake = null; V.photos = {}; } const j = await call('state'); take(j); if(j && !j.ok && !j.auth && j.error !== 'offline'){ V.msg = j.error || 'Something went wrong. Please try again.'; V.bad = V.le = true; } else if(V.le){ V.msg = ''; V.bad = V.le = false; } badge(); if(open()) render(); }
 async function act(op, x, keep){
   if(V.busy) return; V.busy = true; V.msg = 'Saving...'; V.bad = false; say(); const j = await call(op, x); V.busy = false; if(!j) return;
   if(j.ok){ take(j); V.msg = j.msg || ''; } else if(j.auth){ take(j); V.msg = 'Please enter your PIN again.'; V.bad = true; } else { V.msg = j.error === 'offline' ? 'No connection. Nothing was changed on your screen. Please try again.' : j.error; V.bad = true; }
